@@ -6,7 +6,7 @@ Tuck it away. Find it together.
 - Notes with headings, lists, links, checklists, tags, photos and files
 - Search across every notebook you can open
 - Notebooks you share by person: owner, can edit, can view
-- Works offline and saves when you're back
+- Installs to your phone's home screen, works offline, and saves when you're back
 - History for every note. If two people edit at once, the newest save wins and the other is kept
 - Trash with a 30-day safety net
 - Brings in `.enex` files, and exports everything as a zip of plain text notes

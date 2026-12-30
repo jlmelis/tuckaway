@@ -131,7 +131,7 @@ dialog form .row > .fit { flex: none; }
 #toast { position: fixed; z-index: 9; left: 16px; right: 16px; bottom: calc(92px + env(safe-area-inset-bottom)); max-width: 400px; margin: 0 auto; background: #1d1b2e; color: #fff; border: 1px solid #45425a; border-radius: 12px; padding: 6px 6px 6px 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; font-weight: 600; }
 #toast button { background: #ffe45c; color: #1d1b2e; font-weight: 700; margin-left: auto; flex: none; }
 
-@media (max-width: 1000px) and (min-width: 761px) { #app.on { grid-template-columns: 300px minmax(0, 1fr); } .side { display: none; } .chips { display: flex; } .mast { display: flex; } }
+@media (max-width: 1000px) and (min-width: 761px) { #app.on { grid-template-columns: 330px minmax(0, 1fr); } .side { display: none; } .chips { display: flex; } .mast { display: flex; } }
 @media (max-width: 760px) {
   #app.on { display: block; }
   .side { display: none; } .chips { display: flex; } .mast { display: flex; }

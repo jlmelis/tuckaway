@@ -42,7 +42,7 @@ export default {
 
       const asset = ASSETS[url.pathname === '/' ? '/index.html' : url.pathname];
       if (asset && request.method === 'GET') {
-        return new Response(asset.body, { headers: { ...SAFE, 'content-type': asset.type, 'content-security-policy': CSP, 'cache-control': 'no-cache' } });
+        return new Response(asset.base64 ? Uint8Array.from(atob(asset.body), (c) => c.charCodeAt(0)) : asset.body, { headers: { ...SAFE, 'content-type': asset.type, 'content-security-policy': CSP, 'cache-control': 'no-cache' } });
       }
       if (!url.pathname.startsWith('/api/')) return page('<h1>Nothing here</h1><p><a href="/">Back to your notes</a></p>', 404);
       if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) throw new Fail(403, 'That request came from another site.');
