@@ -1,0 +1,83 @@
+# Tuckaway
+
+A shared notebook for families and small teams, running on your own Cloudflare account.
+Tuck it away. Find it together.
+
+- Notes with headings, lists, links, checklists, tags, photos and files
+- Search across every notebook you can open
+- Notebooks you share by person: owner, can edit, can view
+- Works offline and saves when you're back
+- History for every note. If two people edit at once, the newest save wins and the other is kept
+- Trash with a 30-day safety net
+- Brings in `.enex` files, and exports everything as a zip of plain text notes
+
+## Set it up
+
+You need a Cloudflare account. File storage (R2) asks for a payment method, even if you stay inside the free allowance.
+
+### 1. Put it on Cloudflare
+
+**With a button:**
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jlmelis/tuckaway)
+
+Cloudflare copies the code to your own GitHub and Cloudflare accounts, and creates the database and file storage.
+
+**Or from a computer** with Node 22 or newer:
+
+    npm install
+    npx wrangler login
+    npm run deploy
+
+### 2. Turn on sign-in
+
+Until you do this, Tuckaway shows everyone a "One step left" page and nothing else.
+
+1. In the Cloudflare dashboard, open **Workers & Pages** and choose **tuckaway**.
+2. Open the **Access** tab and protect this Worker. Choose **All traffic**.
+3. For the policy, choose **Cloudflare account** for now, so only you can get in.
+
+### 3. Sign in first
+
+Open your Tuckaway address and sign in. **The first person to sign in becomes the admin**, so do this before you let anyone else in.
+
+### 4. Let people in
+
+Each person needs two things:
+
+1. **To get through the front door:** in Cloudflare's Zero Trust dashboard, edit this app's Access policy and add their email address under *Emails*. Turn on *One-time PIN* as a login method if you want people to sign in with a code sent to their email.
+2. **To be on the list:** in Tuckaway, open a notebook, choose **Share**, and add the same address.
+
+Cloudflare Access is free for up to 50 people.
+
+## Who can do what
+
+| | Admin | Notebook owner | Can edit | Can view |
+|---|---|---|---|---|
+| Add or remove people in Tuckaway | Yes | | | |
+| Share, rename or delete a notebook | Own ones only | Yes | | |
+| Write, move and delete notes | Own ones only | Yes | Yes | |
+| Read notes, files and history | Own ones only | Yes | Yes | Yes |
+
+The admin can't open other people's private notebooks in the app. Whoever controls the Cloudflare account can read the database directly, so choose that person with care.
+
+When you remove someone, also take them out of the Access policy. Notebooks they shared pass to the admin.
+
+## Bringing in old notes
+
+Export a notebook as an `.enex` file from your old app, then use **Settings > Bring in old notes**. It goes into a new private notebook. Text, checklists, tags, dates and attachments up to 25 MB come across. Colors, fonts and text you had encrypted don't, and tables become plain rows. Importing the same file twice makes two copies.
+
+## Good to know
+
+- There is no automatic backup beyond Cloudflare's own database recovery. Use **Export everything** now and then.
+- Offline, you can read notes you've opened on that device and write new ones. Photos and full search need a connection.
+- Notes you've opened are kept in the browser. Use **Sign out** on a shared computer to clear them.
+- The typeface loads from Google Fonts. To avoid that, delete its line in `ui/index.html`.
+
+## Changing the code
+
+There are no libraries to learn: `src/index.js` is the server, `ui/` is what people see.
+
+    npm test                 # server tests, nothing to install
+    npm run build            # needed after editing ui/
+    node test/serve.mjs      # try it at http://localhost:8788/?as=sam (nothing is saved)

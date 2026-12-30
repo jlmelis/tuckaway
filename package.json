@@ -1,0 +1,16 @@
+{
+  "name": "tuckaway",
+  "version": "0.1.0",
+  "description": "A shared notebook for families and small teams, on your own Cloudflare account.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node build.mjs && node --no-warnings --test test/server.test.mjs"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" },
+  "engines": { "node": ">=22" }
+}

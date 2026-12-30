@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tuckaway",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "build": { "command": "node build.mjs", "watch_dir": "ui" },
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  // Cloudflare creates the database and the file storage on the first deploy.
+  "d1_databases": [{ "binding": "DB", "database_name": "tuckaway" }],
+  "r2_buckets": [{ "binding": "FILES" }],
+  // Once a day: empty anything that has been in the trash for 30 days.
+  "triggers": { "crons": ["17 4 * * *"] }
+}
