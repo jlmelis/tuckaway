@@ -217,7 +217,7 @@ function showStatus() {
   }
 }
 
-const brand = () => h('div.brand', {}, h('img', { src: '/icon.svg', alt: '', width: 36, height: 36 }), h('span', {}, 'Tuckaway', h('small', {}, 'Your shared notebook')));
+const brand = () => h('div.brand', {}, h('img', { src: '/icon.svg', alt: '', width: 30, height: 30 }), h('span', {}, 'Tuckaway'));
 
 /* ---------- the notebook list ---------- */
 const ICON = {
@@ -779,7 +779,7 @@ function frame() {
   app.className = 'on';
   app.replaceChildren(h('nav.side', { 'aria-label': 'Notebooks' }),
     h('section.list', { 'aria-label': 'Notes' },
-      h('header.mast', {}, brand(), h('button', { type: 'button', onclick: settingsPanel }, 'Settings')),
+      h('header.mast', {}, brand(), h('button', { type: 'button', 'aria-label': 'Settings', onclick: settingsPanel }, ic('gear'))),
       h('div.top', {}, h('div.row', {}, h('h1'), h('button.tint.share', { type: 'button', onclick: () => sharePanel(book) }, 'Share')),
         h('div.find', {}, glass, h('input.bare', { id: 'search', type: 'search', 'aria-label': 'Search every notebook', placeholder: 'Search every notebook', autocomplete: 'off', oninput: onFind }))),
       h('div.filters'), h('div.items'), h('div.bulk', { hidden: true }), h('button.new.primary', { type: 'button', onclick: newNote }, ic('plus'), 'New note')),
