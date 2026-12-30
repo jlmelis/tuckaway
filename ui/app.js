@@ -2,6 +2,7 @@
 // Every edit is kept on this device first, then sent. A bad connection never loses a note.
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
+const VERSION = '__VERSION__'; // filled in by build.mjs
 const narrow = matchMedia('(max-width: 760px)');
 
 // h('button.primary', {onclick}, 'Save') makes an element. Text is always text, never HTML.
@@ -97,12 +98,29 @@ function summarize(n) {
   if (isNew) drawSide();
 }
 
+// The server says which version it's on. If this page is older, offer a reload.
+let skipped = '';
+function offerUpdate(version) {
+  const bar = $('#update');
+  if (!version || version === VERSION || version === skipped || !bar.hidden) return;
+  bar.replaceChildren(h('span', {}, 'A new version of Tuckaway is ready.'), h('div.row', {},
+    h('button.go', { type: 'button', onclick: async (e) => {
+      e.target.disabled = true; e.target.textContent = 'Updating…';
+      // Unsent edits are already on this device, so don't wait long for a slow connection.
+      await Promise.race([sendAll(), new Promise((r) => setTimeout(r, 3000))]);
+      location.reload();
+    } }, 'Update'),
+    h('button', { type: 'button', onclick: () => { skipped = version; bar.hidden = true; } }, 'Later')));
+  bar.hidden = false;
+}
+
 async function poll() {
   if (document.hidden || !S.me) return;
   await sendAll();
   try {
     const typing = cur && Date.now() - lastType < 30000;
     const p = await api('GET', `pulse${cur && !cur.fresh ? `?note=${cur.id}${typing ? '&editing=1' : ''}` : ''}`);
+    offerUpdate(p.version);
     if (p.stamp !== S.stamp) {
       await load();
       if (cur && !cur.fresh && !store.get('draft:' + cur.id)) {
@@ -545,7 +563,7 @@ function settingsPanel() {
         await sendAll();
         if (store.keys('draft:').length && !confirm('Some edits haven’t been saved to the server yet. Sign out and lose them?')) return;
         store.clear(); location.href = '/cdn-cgi/access/logout';
-      })));
+      })), h('small', {}, `Tuckaway version ${VERSION.slice(0, 7)}`));
 }
 
 /* ---------- start ---------- */

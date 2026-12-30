@@ -43,10 +43,21 @@ Open your Tuckaway address and sign in. **The first person to sign in becomes th
 
 ### 4. Let people in
 
-Each person needs two things:
+**Once:** turn on emailed sign-in codes, so people don't need a Cloudflare account. In the Cloudflare dashboard, go to **Zero Trust > Integrations > Identity providers**, choose **Add new identity provider**, then **One-time PIN**.
 
-1. **To get through the front door:** in Cloudflare's Zero Trust dashboard, edit this app's Access policy and add their email address under *Emails*. Turn on *One-time PIN* as a login method if you want people to sign in with a code sent to their email.
-2. **To be on the list:** in Tuckaway, open a notebook, choose **Share**, and add the same address.
+**Once:** in Zero Trust, open the Access application for this Worker and add a second policy next to the *Cloudflare account* one:
+
+- Action: **Allow**
+- Include: **Emails**, then each person's address
+
+If the application lists its login methods, make sure One-time PIN is one of them.
+
+**For each new person:**
+
+1. Add their address to that Emails policy. This gets them through the front door.
+2. In Tuckaway, open a notebook, choose **Share**, and add the same address. This decides what they see.
+
+If someone never gets their code, their address is probably missing from the policy or misspelled. Cloudflare's page says a code was sent either way.
 
 Cloudflare Access is free for up to 50 people.
 
@@ -73,6 +84,10 @@ Export a notebook as an `.enex` file from your old app, then use **Settings > Br
 - Offline, you can read notes you've opened on that device and write new ones. Photos and full search need a connection.
 - Notes you've opened are kept in the browser. Use **Sign out** on a shared computer to clear them.
 - The typeface loads from Google Fonts. To avoid that, delete its line in `ui/index.html`.
+
+## Updates
+
+When a new version is deployed, open copies of the app show a banner with an **Update** button within about 15 seconds. Nothing typed is lost.
 
 ## Changing the code
 

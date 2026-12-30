@@ -11,7 +11,7 @@
   }
 }
 * { box-sizing: border-box; min-width: 0; }
-html, body, #app { height: 100%; }
+html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 'Hanken Grotesk', system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -34,6 +34,12 @@ input:not([type=checkbox], [type=file]), select { height: 48px; border: 1.5px so
 .row { display: flex; align-items: center; gap: 8px; }
 .grow { flex: 1; }
 .vh { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+
+body { display: flex; flex-direction: column; }
+#app { flex: 1; min-height: 0; height: auto; }
+#update { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; padding: max(8px, env(safe-area-inset-top)) 16px 8px; background: var(--mark); color: var(--mark-ink); font-weight: 600; }
+#update .row { gap: 4px; }
+#update .go { background: #1d1b2e; color: #fff; }
 
 #app.on { display: grid; grid-template-columns: 236px 350px minmax(0, 1fr); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 .side { background: var(--side); color: #fff; padding: 24px 12px 12px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }

@@ -1,7 +1,7 @@
 // Tuckaway server. One Worker, one D1 database, one R2 bucket, no dependencies.
 // Cloudflare Access proves who someone is. This file decides what they may open.
 import { SCHEMA } from './schema.js';
-import { ASSETS } from './assets.js';
+import { ASSETS, VERSION } from './assets.js';
 
 const DAY = 86400000;
 const MAX_NOTE = 1_000_000; // characters
@@ -282,7 +282,7 @@ async function pulse(env, me, url) {
       editing = (await env.DB.prepare('SELECT u.name FROM presence p JOIN users u ON u.email = p.email WHERE p.note_id = ? AND p.email != ? AND p.at > ?').bind(note, me.email, Date.now() - 45000).all()).results.map((r) => r.name);
     }
   }
-  return { stamp: stampOf(books.results), editing };
+  return { stamp: stampOf(books.results), editing, version: VERSION };
 }
 
 async function search(env, me, q) {

@@ -13,4 +13,4 @@ const TYPES = {
 const read = (f) => readFileSync(new URL(`ui/${f}`, import.meta.url), f.endsWith('.png') ? 'base64' : 'utf8');
 const version = createHash('sha256').update(Object.keys(TYPES).map(read).join()).digest('hex').slice(0, 12);
 const assets = Object.fromEntries(Object.entries(TYPES).map(([f, type]) => [`/${f}`, { type, base64: f.endsWith('.png'), body: read(f).replaceAll('__VERSION__', version) }]));
-writeFileSync(new URL('src/assets.js', import.meta.url), `// Made by build.mjs from ui/. Edit those files, not this one.\nexport const ASSETS = ${JSON.stringify(assets, null, 1)};\n`);
+writeFileSync(new URL('src/assets.js', import.meta.url), `// Made by build.mjs from ui/. Edit those files, not this one.\nexport const VERSION = '${version}';\nexport const ASSETS = ${JSON.stringify(assets, null, 1)};\n`);
