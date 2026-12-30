@@ -50,12 +50,12 @@ Open your Tuckaway address and sign in. **The first person to sign in becomes th
 - Action: **Allow**
 - Include: **Emails**, then each person's address
 
-If the application lists its login methods, make sure One-time PIN is one of them.
+In the same application, open **Login methods** and turn on **Accept all available identity providers**, or add One-time PIN to its list. Then **Save** the application: a policy you've added isn't active until you do.
 
 **For each new person:**
 
 1. Add their address to that Emails policy. This gets them through the front door.
-2. In Tuckaway, open a notebook, choose **Share**, and add the same address. This decides what they see.
+2. In Tuckaway, open a notebook, choose **Share**, and add the same address. This decides what they see. After that, they show up by name whenever you share another notebook.
 
 If someone never gets their code, their address is probably missing from the policy or misspelled. Cloudflare's page says a code was sent either way.
 

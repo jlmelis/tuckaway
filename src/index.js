@@ -82,6 +82,8 @@ async function signIn(env, email, name) {
       await env.DB.batch([
         env.DB.prepare('INSERT INTO books (id, name, rev, created) VALUES (?, ?, 1, ?)').bind(id, 'Just me', Date.now()),
         env.DB.prepare("INSERT INTO members (book_id, email, role) VALUES (?, ?, 'own')").bind(id, email),
+        // Let the people they share with see that they've arrived.
+        env.DB.prepare('UPDATE books SET rev = rev + 1 WHERE id IN (SELECT book_id FROM members WHERE email = ?)').bind(email),
       ]);
     }
     u.name = cleanName(name) || u.name;
@@ -256,13 +258,15 @@ async function route(request, env, url, me) {
 const bump = (db, book) => db.prepare('UPDATE books SET rev = rev + 1 WHERE id = ?').bind(book);
 
 async function state(env, me) {
-  const [books, members, notes] = await env.DB.batch([
+  const [books, members, notes, people] = await env.DB.batch([
     env.DB.prepare('SELECT b.id, b.name, m.role, b.rev FROM members m JOIN books b ON b.id = m.book_id WHERE m.email = ? ORDER BY b.created').bind(me.email),
     env.DB.prepare("SELECT o.book_id AS book, o.email, o.role, u.name, u.started FROM members m JOIN members o ON o.book_id = m.book_id JOIN users u ON u.email = o.email WHERE m.email = ? ORDER BY o.role = 'own' DESC, u.name").bind(me.email),
     env.DB.prepare('SELECT n.id, n.book_id AS book, n.title, substr(n.body, 1, 200) AS snip, substr(n.checks, 1, 2000) AS checks, n.tags, n.pinned, n.rev, n.updated, coalesce(u.name, n.updated_by) AS name FROM members m JOIN notes n ON n.book_id = m.book_id LEFT JOIN users u ON u.email = n.updated_by WHERE m.email = ? AND n.deleted = 0 ORDER BY n.pinned DESC, n.updated DESC').bind(me.email),
+    // Names to pick from when sharing. Everyone here was let in by the admin.
+    env.DB.prepare('SELECT email, name FROM users WHERE disabled = 0 ORDER BY name COLLATE NOCASE'),
   ]);
   return {
-    me: { email: me.email, name: me.name, admin: !!me.admin }, files: !!env.FILES, stamp: stampOf(books.results),
+    me: { email: me.email, name: me.name, admin: !!me.admin }, files: !!env.FILES, stamp: stampOf(books.results), people: people.results,
     books: books.results.map((b) => ({ ...b, members: members.results.filter((x) => x.book === b.id) })),
     notes: notes.results.map((n) => ({ ...n, tags: parse(n.tags), checks: undefined, snip: n.snip || checkText(n.checks) })),
   };

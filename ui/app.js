@@ -447,15 +447,25 @@ export function panel(title, sub, ...kids) {
 const line = (label, act, cls = '') => h('button' + cls, { type: 'button', onclick: act }, label);
 const person = (p, i, note, ...end) => h('div', {}, h('span.dot.c' + (i % 5), { 'aria-hidden': 'true' }, initial(p.name)), h('span.grow', {}, h('b', {}, p.name + (p.email === S.me.email ? ' (you)' : '')), h('small', {}, note)), ...end);
 
-function emailForm(label, extra, button, act) {
+function emailForm(label, extra, button, act, choices) {
   const err = h('p.err', { role: 'alert', hidden: true });
-  const input = h('input', { type: 'email', id: 'invite', placeholder: 'name@example.com', autocomplete: 'off', oninput: () => { err.hidden = true; } });
-  const go = h('button.primary', {}, button);
-  return h('form', { noValidate: true, onsubmit: async (e) => {
-    e.preventDefault(); go.disabled = true;
-    try { await act(input.value.trim()); } catch (x) { err.textContent = x.message; err.hidden = false; }
+  const input = h('input', { type: 'text', inputMode: 'email', autocapitalize: 'none', spellcheck: false, id: 'invite', placeholder: choices?.length ? 'Name or email' : 'name@example.com', autocomplete: 'off', oninput: () => { err.hidden = true; suggest(); } });
+  const picks = h('div.lines.picks');
+  const matches = () => { const t = input.value.trim().toLowerCase(); return (choices || []).filter((p) => p.name.toLowerCase().includes(t) || p.email.includes(t)); };
+  const suggest = () => picks.replaceChildren(...(matches().length ? [h('b.cap', {}, 'Already in Tuckaway')] : []), ...matches().slice(0, 6).map((p) => h('div', {}, h('span.dot.c4', { 'aria-hidden': 'true' }, initial(p.name)), h('span.grow', {}, h('b', {}, p.name), h('small', {}, p.email)), h('button.tint', { type: 'button', 'aria-label': `Add ${p.name}`, onclick: () => run(p.email) }, 'Add'))));
+  const run = async (email) => {
+    go.disabled = true;
+    try { await act(email); } catch (x) { err.textContent = x.message; err.hidden = false; }
     go.disabled = false;
-  } }, h('label.name', { htmlFor: 'invite' }, label), input, h('div.row', {}, extra, go), err);
+  };
+  const go = h('button.primary', {}, button);
+  queueMicrotask(suggest);
+  return h('form', { noValidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const typed = input.value.trim(), found = typed && !typed.includes('@') ? matches() : [];
+    if (found.length > 1) { err.textContent = 'More than one person matches. Pick one below.'; err.hidden = false; return; }
+    run(found[0]?.email || typed);
+  } }, h('label.name', { htmlFor: 'invite' }, label), input, h('div.row', {}, extra, go), err, picks);
 }
 const inviteText = () => `I’ve set up a shared notebook for us. Open ${location.origin} and sign in with this email address.`;
 const inviteBox = (email) => h('div.box', {},
@@ -475,8 +485,8 @@ function sharePanel(id, box) {
       const r = await api('PUT', `books/${id}/members`, { email, role: role.value });
       await load(); if (cur) drawNote();
       sharePanel(id, r.added ? inviteBox(email) : null);
-    }), box,
-    h('div.lines', {}, b.members.map((p, i) => person(p, i, p.started ? p.email : `${p.email} · hasn’t signed in yet`,
+    }, (S.people || []).filter((p) => !b.members.some((x) => x.email === p.email))), box,
+    h('div.lines', {}, h('b.cap', {}, 'Can open it now'), b.members.map((p, i) => person(p, i, p.started ? p.email : `${p.email} · hasn’t signed in yet`,
       own && p.role !== 'own' ? h('select.bare', { 'aria-label': `Access for ${p.name}`, onchange: async (e) => {
         try { await set(p.email, e.target.value === 'remove' ? null : e.target.value); } catch (x) { oops(x); }
         sharePanel(id);
@@ -542,7 +552,7 @@ async function peoplePanel(box) {
   try {
     const { people } = await api('GET', 'people');
     panel('People', 'Everyone who can sign in to this Tuckaway. They only see notebooks shared with them.',
-      emailForm('Add someone', null, 'Add', async (email) => { await api('PUT', 'people', { email }); peoplePanel(inviteBox(email)); }), box instanceof Node && box,
+      emailForm('Add someone', null, 'Add', async (email) => { await api('PUT', 'people', { email }); await load(); peoplePanel(inviteBox(email)); }), box instanceof Node && box,
       h('div.lines', {}, people.map((p, i) => person(p, i, p.started ? p.email : `${p.email} · hasn’t signed in yet`, p.admin ? h('b', {}, 'Admin') : h('button.danger', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: async () => {
         if (!confirm(`Remove ${p.name}? They lose access right away. Notebooks they shared pass to you; their private ones stay locked.`)) return;
         try { await api('DELETE', 'people', { email: p.email }); await load(); peoplePanel(); } catch (e) { oops(e); }

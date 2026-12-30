@@ -59,6 +59,13 @@ test('only owners share; only the admin brings in new people', async () => {
   await no(403, 'priya', 'GET', '/api/people');
   await no(403, 'priya', 'PUT', `/api/books/${BOOK}`, { name: 'Mine now' });
 });
+test('sharing offers everyone in Tuckaway by name, and nobody who was removed', async () => {
+  await ok('sam', 'PUT', '/api/people', { email: 'gone@x.com' });
+  assert.ok((await ok('priya', 'GET', '/api/state')).people.some((p) => p.email === 'gone@x.com'));
+  await ok('sam', 'DELETE', '/api/people', { email: 'gone@x.com' });
+  const people = (await ok('priya', 'GET', '/api/state')).people;
+  assert.ok(people.some((p) => p.name === 'Lee') && !people.some((p) => p.email === 'gone@x.com'));
+});
 test('moving a note needs edit rights at both ends', async () => {
   await no(404, 'priya', 'PUT', `/api/notes/${NOTE}`, note({ base: 1, book: 'nowhere-here' }));
   const jo = (await ok('jo', 'GET', '/api/state')).books.find((b) => b.name === 'Just me').id;
