@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 
 const TYPES = {
   'index.html': 'text/html;charset=utf-8', 'style.css': 'text/css;charset=utf-8', 'app.js': 'text/javascript;charset=utf-8',
-  'transfer.js': 'text/javascript;charset=utf-8', 'sw.js': 'text/javascript;charset=utf-8',
+  'transfer.js': 'text/javascript;charset=utf-8', 'people.js': 'text/javascript;charset=utf-8', 'sw.js': 'text/javascript;charset=utf-8',
   'manifest.webmanifest': 'application/manifest+json', 'icon.svg': 'image/svg+xml',
   'icon-180.png': 'image/png', 'icon-192.png': 'image/png', 'icon-512.png': 'image/png', 'icon-mask.png': 'image/png',
 };

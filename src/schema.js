@@ -1,5 +1,5 @@
 // Runs when the Worker starts. Every statement is safe to run again,
-// so a fresh database sets itself up. To change a table later, add a statement here.
+// so a fresh database sets itself up. New columns go in COLUMNS below.
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
     email TEXT PRIMARY KEY, name TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0,
@@ -26,4 +26,11 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS presence (
     note_id TEXT NOT NULL, email TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (note_id, email)) WITHOUT ROWID`,
   `CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body, extra, tokenize = 'unicode61 remove_diacritics 2')`,
+];
+
+// Columns added since the first version: [table, column, type].
+export const COLUMNS = [
+  ['books', 'color', 'INTEGER'],
+  ['members', 'starred', 'INTEGER NOT NULL DEFAULT 0'],
+  ['members', 'shelf', "TEXT NOT NULL DEFAULT ''"],
 ];

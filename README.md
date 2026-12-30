@@ -5,6 +5,7 @@ Tuck it away. Find it together.
 
 - Notes with headings, lists, links, checklists, tags, photos and files
 - Search across every notebook you can open
+- Notebooks with colors, groups and favorites, plus tags, sorting, and moving or tagging many notes at once
 - Notebooks you share by person: owner, can edit, can view
 - Installs to your phone's home screen, works offline, and saves when you're back
 - History for every note. If two people edit at once, the newest save wins and the other is kept
@@ -52,7 +53,11 @@ Open your Tuckaway address and sign in. **The first person to sign in becomes th
 
 In the same application, open **Login methods** and turn on **Accept all available identity providers**, or add One-time PIN to its list. Then **Save** the application: a policy you've added isn't active until you do.
 
-**For each new person:**
+**Make it one step (recommended):** in Tuckaway, open **Settings > People > Set it up**. You create one Cloudflare key and save it on the Worker as a secret called `CF_API_TOKEN`. From then on, adding or removing someone in Tuckaway also updates that Emails policy.
+
+The key needs *Access: Apps and Policies, Edit* for your account and nothing else. Tuckaway only changes the email list on this app's own policy, and refuses if that policy is shared with other apps. If it can't tell which account to use, add your account ID as a second secret, `CF_ACCOUNT_ID`.
+
+**Without the key, for each new person:**
 
 1. Add their address to that Emails policy. This gets them through the front door.
 2. In Tuckaway, open a notebook, choose **Share**, and add the same address. This decides what they see. After that, they show up by name whenever you share another notebook.

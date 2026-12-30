@@ -67,9 +67,11 @@ test('sharing offers everyone in Tuckaway by name, and nobody who was removed', 
   assert.ok(people.some((p) => p.name === 'Lee') && !people.some((p) => p.email === 'gone@x.com'));
 });
 test('moving a note needs edit rights at both ends', async () => {
-  await no(404, 'priya', 'PUT', `/api/notes/${NOTE}`, note({ base: 1, book: 'nowhere-here' }));
+  await no(404, 'priya', 'PUT', `/api/notes/${NOTE}`, note({ base: 1, move: true, book: 'nowhere-here' }));
   const jo = (await ok('jo', 'GET', '/api/state')).books.find((b) => b.name === 'Just me').id;
-  await no(404, 'priya', 'PUT', `/api/notes/${NOTE}`, note({ base: 1, book: jo }));
+  await no(404, 'priya', 'PUT', `/api/notes/${NOTE}`, note({ base: 1, move: true, book: jo }));
+  // Without an explicit move, an old notebook name in a save changes nothing.
+  assert.equal((await ok('priya', 'PUT', `/api/notes/${NOTE}`, note({ base: 1, book: jo }))).rev, 1);
 });
 test('search finds titles, text, checklists, tags and accents, and marks the hit', async () => {
   await ok('sam', 'PUT', '/api/notes/note-lisbon', note({ title: 'Lisbon', body: 'Stay near Graça "for" the views', tags: ['travel'], checks: [] }));
@@ -142,6 +144,71 @@ test('presence and change stamps', async () => {
   assert.deepEqual((await ok('lee', 'GET', `/api/pulse?note=${NOTE}`)).editing, []);
   await ok('priya', 'PUT', '/api/notes/note-stamp', note());
   assert.notEqual((await ok('sam', 'GET', '/api/pulse')).stamp, s1);
+});
+test('many notes at once, but only where you can edit', async () => {
+  const mine = (await ok('sam', 'GET', '/api/state')).books.find((b) => b.name === 'Just me').id;
+  await ok('sam', 'PUT', '/api/notes/bulk-aaa', note()); await ok('sam', 'PUT', '/api/notes/bulk-bbb', note({ tags: ['later'] })); await ok('sam', 'PUT', '/api/notes/bulk-ccc', note({ book: mine }));
+  const ids = ['bulk-aaa', 'bulk-bbb', 'bulk-ccc'];
+  assert.equal((await ok('jo', 'POST', '/api/bulk', { op: 'trash', ids })).changed, 0);
+  assert.equal((await ok('lee', 'POST', '/api/bulk', { op: 'trash', ids })).changed, 0);
+  assert.equal((await ok('priya', 'POST', '/api/bulk', { op: 'pin', ids })).changed, 2);
+  await no(404, 'priya', 'POST', '/api/bulk', { op: 'move', ids, book: mine });
+  assert.equal((await ok('sam', 'POST', '/api/bulk', { op: 'tag', ids, tag: '#Later' })).changed, 2);
+  assert.equal((await ok('sam', 'GET', '/api/search?q=later')).notes.length, 3);
+  assert.equal((await ok('sam', 'GET', `/api/search?q=later&book=${mine}`)).notes.length, 1);
+  assert.equal((await ok('sam', 'POST', '/api/bulk', { op: 'move', ids, book: mine })).changed, 3);
+  await no(404, 'priya', 'GET', '/api/notes/bulk-aaa');
+  assert.equal((await ok('sam', 'POST', '/api/bulk', { op: 'trash', ids })).changed, 3);
+  assert.equal((await ok('sam', 'POST', '/api/bulk', { op: 'restore', ids: ids.slice(1) })).changed, 2);
+  await no(400, 'sam', 'POST', '/api/bulk', { op: 'nope', ids });
+});
+test('favorites and groups are personal; color is shared', async () => {
+  await ok('jo', 'PUT', `/api/books/${BOOK}/mine`, { starred: true, shelf: 'Home' });
+  await ok('sam', 'PUT', `/api/books/${BOOK}`, { name: 'House', color: 3 });
+  const see = async (w) => (await ok(w, 'GET', '/api/state')).books.find((b) => b.id === BOOK);
+  assert.deepEqual([(await see('jo')).starred, (await see('jo')).shelf, (await see('jo')).color], [1, 'Home', 3]);
+  assert.deepEqual([(await see('sam')).starred, (await see('sam')).shelf], [0, '']);
+  await no(404, 'lee', 'PUT', `/api/books/${BOOK}/mine`, { starred: true });
+});
+test('adding a person can name them, share notebooks, and open the front door', async () => {
+  const real = globalThis.fetch, sent = [];
+  let policy = { id: 'p2', name: 'Family', decision: 'allow', app_count: 1, reusable: true, session_duration: '24h', include: [{ email: { email: 'priya@x.com' } }], exclude: [], require: [] };
+  globalThis.fetch = async (url, o) => {
+    assert.equal(o.headers.authorization, 'Bearer key');
+    if (o.method === 'PUT') { sent.push([url, JSON.parse(o.body)]); policy = { ...policy, ...JSON.parse(o.body) }; }
+    const result = url.includes('/apps?') ? [{ aud: 'test', policies: [{ id: 'p1', decision: 'allow' }, { id: 'p2', decision: 'allow' }] }] : url.endsWith('p1') ? { id: 'p1', decision: 'allow', include: [{ cloudflare_account_member: {} }] } : policy;
+    return Response.json({ success: true, result });
+  };
+  try {
+    assert.equal((await ok('sam', 'PUT', '/api/people', { email: 'off@x.com' })).door.state, 'off');
+    env.CF_API_TOKEN = 'key'; env.CF_ACCOUNT_ID = 'acct';
+    await no(403, 'priya', 'PUT', '/api/people', { email: 'vic@x.com' });
+    await no(404, 'sam', 'PUT', '/api/people', { email: 'vic@x.com', books: [{ id: 'not-my-book', role: 'edit' }] });
+    assert.equal(sent.length, 0);
+    const r = await ok('sam', 'PUT', '/api/people', { email: 'Vic@x.com', name: 'Vickie', books: [{ id: BOOK, role: 'edit' }] });
+    assert.equal(r.door.state, 'ok');
+    assert.deepEqual(sent[0][1], { name: 'Family', decision: 'allow', include: [{ email: { email: 'priya@x.com' } }, { email: { email: 'vic@x.com' } }], exclude: [], require: [], session_duration: '24h' });
+    assert.ok((await ok('vic', 'GET', '/api/state')).books.some((b) => b.id === BOOK));
+    const seen = await ok('sam', 'GET', '/api/people');
+    assert.equal(seen.people.find((p) => p.name === 'Vickie' || p.name === 'Vic').locked, false);
+    assert.equal(seen.people.find((p) => p.email === 'off@x.com').locked, true);
+    await ok('sam', 'POST', '/api/people', {});
+    assert.ok(policy.include.some((x) => x.email.email === 'off@x.com'));
+    for (const e of ['vic', 'off']) await ok('sam', 'DELETE', '/api/people', { email: `${e}@x.com` });
+    assert.ok(!policy.include.some((x) => /vic|off/.test(x.email.email)));
+    policy.app_count = 2;
+    const n = sent.length, shared = await ok('sam', 'PUT', '/api/people', { email: 'off@x.com' });
+    assert.equal(shared.door.state, 'error'); assert.equal(sent.length, n);
+    await ok('sam', 'DELETE', '/api/people', { email: 'off@x.com' });
+  } finally { globalThis.fetch = real; delete env.CF_API_TOKEN; }
+});
+test('a database from the first version gains the new columns', async () => {
+  const { SCHEMA } = await import('../src/schema.js');
+  const DB = fakeDB();
+  for (const s of SCHEMA) DB.raw.exec(s);
+  const fresh = (await import('../src/index.js?old')).default;
+  const r = await fresh.fetch(new Request(O + '/api/state'), { DB }, access('old@x.com', 'Old'));
+  assert.equal(r.status, 200); assert.equal((await r.json()).books[0].starred, 0);
 });
 test('import dates are kept, future ones are not', async () => {
   await ok('sam', 'PUT', '/api/notes/note-old1', note({ created: 1e12, updated: 1.1e12 }));

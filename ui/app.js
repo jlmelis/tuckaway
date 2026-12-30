@@ -50,6 +50,7 @@ export const getState = () => S;
 const bookOf = (id) => S.books.find((b) => b.id === id);
 const canEdit = (id) => { const b = bookOf(id); return !!b && b.role !== 'view'; };
 const privateBook = () => S.books.find((b) => b.role === 'own' && b.members.length === 1) || S.books.find((b) => b.role === 'own');
+export const dot = (p, i) => h('span.dot.c' + (i % 5), { 'aria-hidden': 'true' }, initial(p.name));
 const initial = (n) => (n || '?').trim()[0].toUpperCase();
 
 function ago(t) {
@@ -84,6 +85,8 @@ export async function load() {
   const seen = new Set(s.notes.map((n) => n.id));
   for (const k of store.keys('note:')) if (!seen.has(k.slice(5))) store.del(k);
   if (book !== 'all' && !bookOf(book)) book = 'all';
+  if (tag && !s.notes.some((n) => n.tags.includes(tag))) tag = '';
+  if (picked) picked = new Set([...picked].filter((id) => seen.has(id)));
   overlayDrafts();
   drawSide(); drawList();
 }
@@ -92,7 +95,8 @@ function overlayDrafts() {
   for (const k of store.keys('draft:')) { const d = store.get(k); if (d) summarize(d); }
 }
 function summarize(n) {
-  const row = { id: n.id, book: n.book, title: n.title, snip: n.body.slice(0, 200) || n.checks.map((c) => c.t).filter(Boolean).join(', '), tags: n.tags, pinned: n.pinned ? 1 : 0, rev: n.rev, updated: Date.now(), name: S.me.name };
+  const was = S.notes.find((x) => x.id === n.id);
+  const row = { created: was?.created || Date.now(), pic: was?.pic, id: n.id, book: n.book, title: n.title, snip: n.body.slice(0, 160) || n.checks.map((c) => c.t).filter(Boolean).join(', '), tags: n.tags, pinned: n.pinned ? 1 : 0, rev: n.rev, updated: Date.now(), name: S.me.name };
   const isNew = !S.notes.some((x) => x.id === n.id);
   S.notes = [row, ...S.notes.filter((x) => x.id !== n.id)].sort((a, b) => b.pinned - a.pinned || b.updated - a.updated);
   if (isNew) drawSide();
@@ -126,7 +130,7 @@ async function poll() {
       if (cur && !cur.fresh && !store.get('draft:' + cur.id)) {
         const row = S.notes.find((n) => n.id === cur.id);
         if (!row) { const t = cur.title; closeNote(); toast(`“${t || 'Untitled'}” was moved or deleted.`); }
-        else if (row.rev !== cur.rev || !$('.note').dataset.role.startsWith(bookOf(cur.book)?.role)) await openNote(cur.id, true);
+        else if (row.rev !== cur.rev || row.book !== cur.book || !$('.note').dataset.role.startsWith(bookOf(cur.book)?.role)) await openNote(cur.id, true);
       }
     }
     if (editing.join() !== p.editing.join()) editing = p.editing;
@@ -137,7 +141,7 @@ async function poll() {
 /* ---------- saving ---------- */
 const sending = new Map();
 let saveTimer;
-const content = (n) => ({ title: n.title, body: n.body, checks: n.checks, tags: n.tags, pinned: n.pinned, book: n.book });
+const content = (n) => ({ title: n.title, body: n.body, checks: n.checks, tags: n.tags, pinned: n.pinned, book: n.book, move: !!n.move });
 const blank = (n) => !n.title.trim() && !n.body.trim() && !n.checks.some((c) => c.t.trim()) && !n.tags.length;
 
 function changed(redrawList = true) {
@@ -171,7 +175,7 @@ async function sendNow(id) {
     }
     const after = store.get('draft:' + id);
     const mine = cur?.id === id;
-    if (mine) { cur.rev = r.rev; cur.fresh = false; cur.updated = r.updated; cur.name = S.me.name; }
+    if (mine) { cur.rev = r.rev; cur.fresh = false; cur.updated = r.updated; cur.name = S.me.name; if (d.move && cur.book === d.book) cur.move = false; }
     const row = S.notes.find((n) => n.id === id);
     if (row) row.rev = r.rev;
     if (r.clash) toast(`${r.clash === 'your other device' ? 'Your other device' : r.clash} changed this too. Their version is in History.`, 'History', () => historyPanel(id));
@@ -190,7 +194,7 @@ async function rescue(d, e) {
   store.del('draft:' + d.id);
   if (!home || blank(d)) return;
   const id = uid();
-  store.set('draft:' + id, { ...d, id, base: 0, rev: 0, seq: uid(), book: home.id, title: `${d.title || 'Untitled'} (my copy)` });
+  store.set('draft:' + id, { ...d, id, base: 0, rev: 0, seq: uid(), move: false, book: home.id, title: `${d.title || 'Untitled'} (my copy)` });
   if (cur?.id === d.id) closeNote();
   await load().catch(() => {});
   toast(`That note can’t be changed any more, so your edit is saved in ${home.name}.`);
@@ -216,18 +220,55 @@ function showStatus() {
 const brand = () => h('div.brand', {}, h('img', { src: '/icon.svg', alt: '', width: 36, height: 36 }), h('span', {}, 'Tuckaway', h('small', {}, 'Your shared notebook')));
 
 /* ---------- the notebook list ---------- */
-const pickBook = (id) => { book = id; q = ''; results = null; drawSide(); drawList(true); };
-function bookButtons(counts) {
-  const b = (id, name, n) => h('button', { type: 'button', 'aria-pressed': String(!q && book === id), onclick: () => pickBook(id) }, h('span', {}, name), counts && h('span', {}, String(n)));
-  return [b('all', 'All notes', S.notes.length), ...S.books.map((x) => b(x.id, x.name, S.notes.filter((n) => n.book === x.id).length))];
+const ICON = {
+  all: 'M4 7h16M4 12h16M4 17h10', star: 'M12 4l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z', plus: 'M12 5v14M5 12h14', gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', down: 'M6 9l6 6 6-6',
+  sort: 'M8 5v14M5 16l3 3 3-3M16 19V5M13 8l3-3 3 3', tag: 'M4 4h8l8 8-8 8-8-8zM8 8h.01', rows: 'M4 6h16M4 12h16M4 18h16', cards: 'M4 5h16v6H4zM4 15h16v4H4z', tick: 'M5 12l5 5 9-10', x: 'M6 6l12 12M18 6L6 18',
+  move: 'M4 6h6l2 2h8v11H4zM12 11v5M10 14l2 2 2-2', bin: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v7', people: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 19c0-3 2.5-5 6-5s6 2 6 5M16 5a3 3 0 0 1 0 6M17 14c2.500 .5 4 2.300 4 5',
+  bold: 'M7 5h6a3.500 3.500 0 0 1 0 7H7zM7 12h7a3.500 3.500 0 0 1 0 7H7z', head: 'M6 5v14M18 5v14M6 12h12', list: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', check: 'M4 12l3 3 5-6M14 8h6M14 16h6', photo: 'M4 6h16v13H4zM4 16l5-5 4 4 2-2 5 5M15 10h.01',
+};
+const ic = (name) => icon(ICON[name]);
+const prefs = () => store.get('prefs') || {};
+const setPref = (k, v) => store.set('prefs', { ...prefs(), [k]: v });
+export const colorOf = (b) => b.color ?? [...b.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % 10;
+export const tile = (b) => h('span.tile.k' + colorOf(b), { 'aria-hidden': 'true' }, initial(b.name));
+
+let onPick = null; // the phone's notebook sheet closes itself after a choice
+function pickBook(id) { book = id; q = ''; results = null; tag = ''; picked = null; onPick?.(); drawSide(); drawList(true); }
+
+// Favorites first, then each group, then the rest. Used by the sidebar and the phone's sheet.
+function bookList(filter = '') {
+  const counts = {};
+  for (const n of S.notes) counts[n.book] = (counts[n.book] || 0) + 1;
+  const row = (id, name, mark, n, extra) => h('button.book', { type: 'button', 'aria-pressed': String(!q && book === id), onclick: () => pickBook(id) }, mark, h('span.grow', {}, name), extra, h('span.n', {}, String(n)));
+  const rows = (list) => list.map((b) => row(b.id, b.name, tile(b), counts[b.id] || 0, b.members.length > 1 && h('span.with', { title: `Shared with ${b.members.length - 1}` }, ic('people'))));
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  const all = [...S.books].sort(byName), f = filter.trim().toLowerCase();
+  if (f) { const hit = all.filter((b) => `${b.name} ${b.shelf}`.toLowerCase().includes(f)); return hit.length ? rows(hit) : [h('p.empty', {}, 'No notebook by that name.')]; }
+  const stars = all.filter((b) => b.starred), shelves = [...new Set(all.map((b) => b.shelf).filter(Boolean))].sort(), loose = all.filter((b) => !b.shelf && !b.starred);
+  const shut = new Set(prefs().shut || []);
+  return [row('all', 'All notes', h('span.tile.kall', { 'aria-hidden': 'true' }, ic('all')), S.notes.length),
+    ...(stars.length ? [h('b.group', {}, 'Favorites'), ...rows(stars)] : []),
+    ...shelves.map((g) => h('details', { open: !shut.has(g), ontoggle: (e) => { const now = new Set(prefs().shut || []); e.target.open ? now.delete(g) : now.add(g); setPref('shut', [...now]); } }, h('summary', {}, g), ...rows(all.filter((b) => b.shelf === g)))),
+    ...(loose.length && (stars.length || shelves.length) ? [h('b.group', {}, 'Notebooks')] : []), ...rows(loose)];
 }
+let sideFilter = '';
 function drawSide() {
-  $('.side').replaceChildren(brand(), ...bookButtons(true),
-    h('button.add', { type: 'button', onclick: () => namePanel() }, h('span', {}, 'New notebook')),
-    h('div.grow'), h('button.add', { type: 'button', onclick: settingsPanel }, h('span', {}, 'Settings')));
-  const c = $('.chips'), at = c.scrollLeft;
-  c.replaceChildren(...bookButtons(false), h('button', { type: 'button', onclick: () => namePanel() }, 'New notebook'));
-  c.scrollLeft = at;
+  const side = $('.side'), at = $('.shelf', side)?.scrollTop || 0;
+  const list = h('div.shelf', {}, bookList(sideFilter));
+  const had = document.activeElement?.id === 'bookfind';
+  side.replaceChildren(brand(),
+    ...(S.books.length > 8 || sideFilter ? [h('input', { id: 'bookfind', type: 'search', 'aria-label': 'Find a notebook', placeholder: 'Find a notebook', value: sideFilter, oninput: (e) => { sideFilter = e.target.value; list.replaceChildren(...bookList(sideFilter)); } })] : []),
+    list,
+    h('div.foot', {}, h('button.add', { type: 'button', onclick: () => namePanel() }, ic('plus'), h('span', {}, 'New notebook')), h('button.add', { type: 'button', onclick: settingsPanel }, ic('gear'), h('span', {}, 'Settings'))));
+  list.scrollTop = at;
+  if (had) { const el = $('#bookfind'); el?.focus(); el?.setSelectionRange(sideFilter.length, sideFilter.length); }
+}
+function booksPanel() {
+  const list = h('div.shelf.light', {}, bookList());
+  const d = panel('Notebooks', '',
+    S.books.length > 8 && h('input.bare', { type: 'search', 'aria-label': 'Find a notebook', placeholder: 'Find a notebook', oninput: (e) => list.replaceChildren(...bookList(e.target.value)) }),
+    list, h('button.gray', { type: 'button', onclick: () => namePanel() }, 'New notebook'));
+  onPick = () => { onPick = null; d.close(); };
 }
 
 /* ---------- the list of notes ---------- */
@@ -240,47 +281,147 @@ function marked(text, words) {
 const plain = (s) => s.replace(/^\s*(#{1,3}|[-*•])\s+/gm, '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/\[([^\]\n]+)\]\([^\s)]*\)?/g, '$1').replace(/\s+/g, ' ');
 const fromServer = (s) => plain(s).split(/\u0002(.*?)\u0003/s).map((p, i) => (i % 2 ? h('mark', {}, p) : p));
 
+let tag = '', picked = null, limit = 80, inBook = false, watcher;
+const SORTS = { edited: 'Last edited', created: 'Newest first', title: 'Title A to Z' };
+function sectionOf(n, sort) {
+  if (n.pinned) return 'Pinned';
+  if (sort === 'title') return '';
+  const d = new Date(sort === 'created' ? n.created : n.updated), now = new Date(), day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (d >= day) return 'Today';
+  if (d >= new Date(day - 864e5)) return 'Yesterday';
+  if (d >= new Date(day - 6 * 864e5)) return 'Earlier this week';
+  return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+}
+function shownNotes() {
+  if (q) return results || [];
+  const sort = prefs().sort || 'edited';
+  const list = S.notes.filter((n) => (book === 'all' || n.book === book) && (!tag || n.tags.includes(tag)));
+  const by = { edited: (a, b) => b.updated - a.updated, created: (a, b) => b.created - a.created, title: (a, b) => (a.title || 'Untitled').localeCompare(b.title || 'Untitled', undefined, { numeric: true, sensitivity: 'base' }) }[sort];
+  return list.sort((a, b) => b.pinned - a.pinned || by(a, b));
+}
+function noteRow(n, words) {
+  const b = bookOf(n.book), on = picked?.has(n.id), when = !q && prefs().sort === 'created' ? n.created : n.updated;
+  return h('button.item', { type: 'button', 'data-id': n.id, 'aria-current': String(!picked && cur?.id === n.id), 'aria-pressed': picked ? String(on) : undefined,
+    onclick: () => { if (!picked) { location.hash = n.id; return; } on ? picked.delete(n.id) : picked.add(n.id); drawList(); },
+    oncontextmenu: (e) => { if (!matchMedia('(pointer: coarse)').matches || picked) return; e.preventDefault(); picked = new Set([n.id]); drawList(); } },
+  picked && h('span.box-tick' + (on ? '.on' : ''), { 'aria-hidden': 'true' }, on && ic('tick')),
+  h('span.words', {}, h('b', {}, marked(n.title || 'Untitled', q ? words : [])),
+    n.snip && h('span.snip', {}, q ? fromServer(n.snip) : plain(n.snip)),
+    h('small', {}, b && book === 'all' || q ? h('span.where', {}, h('span.spot.k' + (b ? colorOf(b) : 0)), b?.name || '') : null, h('span', {}, `${b?.members.length > 1 && n.name !== S.me.name ? n.name + ', ' : ''}${ago(when)}`), n.tags.slice(0, 2).map((t) => h('span.t', {}, '#' + t)))),
+  n.pic && h('img', { src: '/api/files/' + n.pic, alt: '', loading: 'lazy', width: 60, height: 60 }));
+}
 function drawList(top) {
   const box = $('.items');
+  if (top) limit = 80;
   const at = box.scrollTop, here = bookOf(book);
   const words = q.match(/[\p{L}\p{N}]+/gu) || [];
-  const list = q ? results || [] : S.notes.filter((n) => book === 'all' || n.book === book);
-  $('.list h1').textContent = q ? 'Search' : here?.name || 'All notes';
+  const list = shownNotes(), sort = prefs().sort || 'edited';
+  app.toggleAttribute('data-compact', !!prefs().compact);
+  $('.list h1').replaceChildren(q ? 'Search' : h('button.which', { type: 'button', 'aria-label': `${here?.name || 'All notes'}. Change notebook`, onclick: booksPanel }, h('span', {}, here?.name || 'All notes'), ic('down')), h('span.whole', {}, q ? '' : here?.name || 'All notes'));
   $('.share').hidden = !!q || !here;
-  $('.chips').hidden = !!q;
-  $('.new').hidden = !!here && here.role === 'view';
+  $('.new').hidden = !!picked || (!!here && here.role === 'view');
   if ($('#search').value !== q) $('#search').value = q;
-  box.replaceChildren(
-    ...(q && results ? [h('small', {}, `${list.length}${list.length === 100 ? '+' : ''} note${list.length === 1 ? '' : 's'}`)] : []),
-    ...list.map((n) => h('button.item', { type: 'button', 'data-id': n.id, 'aria-current': String(cur?.id === n.id), onclick: () => { location.hash = n.id; } },
-      n.pinned ? h('i', {}, 'Pinned') : null,
-      h('b', {}, marked(n.title || 'Untitled', q ? words : [])),
-      n.snip && h('span.snip', {}, q ? fromServer(n.snip) : plain(n.snip)),
-      h('small', {}, `${bookOf(n.book)?.name || ''} · ${n.name}, ${ago(n.updated)}`))),
-    ...(list.length ? [] : [h('p.empty', {}, q ? (results ? 'Nothing matches that. Try a shorter word.' : 'Looking…') : S.notes.length ? 'No notes here yet.' : 'Welcome to Tuckaway, a notebook you can share with your family or team. Write your first note, or bring your old ones in from Settings.')]));
+
+  $('.filters').replaceChildren(...(q
+    ? here ? [h('button', { type: 'button', 'aria-pressed': String(!inBook), onclick: () => { inBook = false; onFind({ target: $('#search') }); } }, 'Everywhere'), h('button', { type: 'button', 'aria-pressed': String(inBook), onclick: () => { inBook = true; onFind({ target: $('#search') }); } }, `In ${here.name}`)] : []
+    : [h('label.sort', {}, ic('sort'), h('span', {}, SORTS[sort]), h('select', { 'aria-label': 'Sort notes', onchange: (e) => { setPref('sort', e.target.value); drawList(true); } }, Object.entries(SORTS).map(([k, v]) => h('option', { value: k, selected: k === sort }, v)))),
+      tag ? h('button', { type: 'button', 'aria-pressed': 'true', 'aria-label': `Stop showing only ${tag}`, onclick: () => { tag = ''; drawList(true); } }, `#${tag}`, ic('x')) : h('button', { type: 'button', onclick: tagsPanel }, ic('tag'), 'Tags'),
+      h('button', { type: 'button', 'aria-pressed': String(!!picked), onclick: () => { picked = picked ? null : new Set(); drawList(); } }, ic('tick'), 'Select'),
+      h('button', { type: 'button', 'aria-label': prefs().compact ? 'Show previews' : 'Show more notes at once', onclick: () => { setPref('compact', !prefs().compact); drawList(); } }, ic(prefs().compact ? 'cards' : 'rows'))]));
+
+  const out = []; let last = null;
+  if (q) {
+    const t = q.trim().toLowerCase();
+    const books = S.books.filter((b) => b.name.toLowerCase().includes(t)).slice(0, 4);
+    if (books.length) out.push(h('b.when', {}, 'Notebooks'), ...books.map((b) => h('button.book', { type: 'button', onclick: () => pickBook(b.id) }, tile(b), h('span.grow', {}, b.name))));
+    if (results) out.push(h('b.when', {}, `${list.length}${list.length === 100 ? '+' : ''} note${list.length === 1 ? '' : 's'}`));
+  }
+  for (const n of list.slice(0, limit)) {
+    if (!q) { const s = sectionOf(n, sort); if (s !== last && (s || last)) out.push(h('b.when', {}, s || 'All')); last = s; }
+    out.push(noteRow(n, words));
+  }
+  if (!list.length) out.push(h('p.empty', {}, q ? (results ? 'Nothing matches that. Try a shorter word.' : 'Looking…') : S.notes.length ? 'No notes here yet.' : 'Welcome to Tuckaway, a notebook you can share with your family or team. Write your first note, or bring your old ones in from Settings.'));
+  watcher?.disconnect();
+  if (list.length > limit) { // draw the rest as they scroll near it
+    const more = h('button.more', { type: 'button', onclick: () => { limit += 80; drawList(); } }, 'Show more');
+    out.push(more);
+    watcher = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) more.click(); }, { root: box, rootMargin: '600px' });
+    watcher.observe(more);
+  }
+  box.replaceChildren(...out);
   box.scrollTop = top ? 0 : at;
+  drawBulk(list);
 }
+
+/* ---------- many notes at once ---------- */
+function drawBulk(list) {
+  const bar = $('.bulk');
+  bar.hidden = !picked;
+  if (!picked) return;
+  const n = picked.size, none = { disabled: !n };
+  const b = (label, name, act, cls = '') => h('button' + cls, { type: 'button', onclick: act, ...none }, ic(name), label);
+  bar.replaceChildren(h('div.row', {}, h('b.grow', { role: 'status' }, n ? `${n} selected` : 'Tap notes to select them'),
+    h('button', { type: 'button', onclick: () => { picked = n === list.length ? new Set() : new Set(list.map((x) => x.id)); drawList(); } }, n === list.length && n ? 'None' : 'All'),
+    h('button', { type: 'button', onclick: () => { picked = null; drawList(); } }, 'Cancel')),
+  h('div.row', {}, b('Move', 'move', movePanel), b('Tag', 'tag', bulkTagPanel), b('Pin', 'pin', () => bulk('pin', {}, 'Pinned')), b('Trash', 'bin', () => bulk('trash', {}, 'Moved to trash'), '.danger')));
+}
+async function bulk(op, more, done, ids = [...picked]) {
+  try {
+    await sendAll();
+    let changed = 0;
+    for (let i = 0; i < ids.length; i += 90) changed += (await api('POST', 'bulk', { op, ids: ids.slice(i, i + 90), ...more })).changed;
+    picked = null;
+    if (op === 'trash' && cur && ids.includes(cur.id)) closeNote();
+    await load();
+    if (cur && ids.includes(cur.id)) await openNote(cur.id, true);
+    const skipped = ids.length - changed;
+    const text = `${done}: ${changed} note${changed === 1 ? '' : 's'}.${skipped && op !== 'tag' ? ` ${skipped} couldn’t be changed.` : ''}`;
+    if (op === 'trash') toast(text, 'Undo', () => bulk('restore', {}, 'Restored', ids)); else toast(text);
+  } catch (e) { oops(e); }
+}
+function movePanel() {
+  const d = panel(`Move ${picked.size} note${picked.size === 1 ? '' : 's'}`, 'To which notebook?', h('div.shelf.light', {}, S.books.filter((b) => b.role !== 'view').sort((a, b) => a.name.localeCompare(b.name)).map((b) => h('button.book', { type: 'button', onclick: () => { d.close(); bulk('move', { book: b.id }, `Moved to ${b.name}`); } }, tile(b), h('span.grow', {}, b.name)))));
+}
+function tagCounts(notes) {
+  const c = new Map();
+  for (const n of notes) for (const t of n.tags) c.set(t, (c.get(t) || 0) + 1);
+  return [...c].sort((a, b) => a[0].localeCompare(b[0]));
+}
+function bulkTagPanel() {
+  const input = h('input', { id: 'bulktag', maxLength: 60, autocomplete: 'off', autocapitalize: 'none', placeholder: 'recipes' });
+  const go = (t) => { d.close(); bulk('tag', { tag: t }, `Tagged #${t}`); };
+  const d = panel(`Tag ${picked.size} note${picked.size === 1 ? '' : 's'}`, '', h('form', { onsubmit: (e) => { e.preventDefault(); const t = input.value.trim().replace(/^#+/, '').toLowerCase(); if (t) go(t); } }, h('label.name', { htmlFor: 'bulktag' }, 'Tag'), h('div.row', {}, input, h('button.primary.fit', {}, 'Add'))),
+    h('div.cloud', {}, tagCounts(S.notes).map(([t]) => h('button.gray', { type: 'button', onclick: () => go(t) }, '#' + t))));
+  input.focus();
+}
+function tagsPanel() {
+  const tags = tagCounts(S.notes.filter((n) => book === 'all' || n.book === book));
+  const list = h('div.cloud'), draw = (f = '') => list.replaceChildren(...tags.filter(([t]) => t.includes(f.toLowerCase())).map(([t, n]) => h('button.gray', { type: 'button', onclick: () => { tag = t; d.close(); drawList(true); } }, `#${t}`, h('small', {}, String(n)))));
+  const d = panel('Tags', tags.length ? '' : 'No tags here yet. Add one at the bottom of a note.', tags.length > 12 && h('input.bare', { type: 'search', 'aria-label': 'Find a tag', placeholder: 'Find a tag', oninput: (e) => draw(e.target.value) }), list);
+  draw();
+}
+
 let findTimer, findTurn = 0;
 function onFind(e) {
   q = e.target.value.trimStart();
   const turn = ++findTurn;
   clearTimeout(findTimer);
-  if (!q.trim()) { q = ''; results = null; drawSide(); return drawList(true); }
+  if (!q.trim()) { q = ''; results = null; inBook = false; drawSide(); return drawList(true); }
   findTimer = setTimeout(async () => {
     try {
-      const r = await api('GET', 'search?q=' + encodeURIComponent(q));
+      const r = await api('GET', 'search?q=' + encodeURIComponent(q) + (inBook && book !== 'all' ? '&book=' + book : ''));
       if (turn === findTurn) { results = r.notes; drawList(true); }
     } catch (err) {
       if (turn !== findTurn) return;
       // Offline: look through what this device has.
       const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-      results = S.notes.filter((n) => { const t = `${n.title} ${n.snip} ${n.tags.join(' ')}`.toLowerCase(); return words.every((w) => t.includes(w)); });
+      results = S.notes.filter((n) => { const t = `${n.title} ${n.snip} ${n.tags.join(' ')}`.toLowerCase(); return words.every((w) => t.includes(w)) && (!inBook || n.book === book); });
       drawList(true); oops(err);
     }
   }, 180);
   drawSide(); drawList();
 }
-function findTag(t) { $('#search').value = t; if (narrow.matches) location.hash = ''; onFind({ target: $('#search') }); }
+function findTag(t) { tag = t; book = 'all'; q = ''; results = null; if (narrow.matches) closeNote(); drawSide(); drawList(true); }
 
 /* ---------- one note ---------- */
 function newNote() {
@@ -316,7 +457,7 @@ async function openNote(id, quiet) {
   for (const el of document.querySelectorAll('.item')) el.setAttribute('aria-current', String(el.dataset.id === id));
   if (!quiet) poll();
 }
-function closeNote() {
+export function closeNote() {
   if (cur && store.get('draft:' + cur.id)) send(cur.id).catch(() => {});
   cur = null; editing = [];
   if (location.hash) history.replaceState(null, '', location.pathname);
@@ -338,7 +479,7 @@ function drawNote() {
   const others = b?.members.length || 1;
   const bar = h('div.bar.row', {},
     h('button.back', { type: 'button', 'aria-label': 'Back to notes', onclick: closeNote }, icon('M15 5l-7 7 7 7')),
-    edit ? h('select', { id: 'move', 'aria-label': 'Notebook', onchange: (e) => { n.book = e.target.value; changed(); drawNote(); drawSide(); toast(`Moved to ${bookOf(n.book).name}.`); } },
+    edit ? h('select', { id: 'move', 'aria-label': 'Notebook', onchange: (e) => { n.book = e.target.value; n.move = true; changed(); drawNote(); drawSide(); toast(`Moved to ${bookOf(n.book).name}.`); } },
       ...S.books.filter((x) => x.role !== 'view').map((x) => h('option', { value: x.id, selected: x.id === n.book }, x.name))) : h('span', {}, b?.name || ''),
     h('span.grow'),
     edit && h('button', { type: 'button', 'aria-pressed': String(reading), onclick: () => { reading = !reading; drawNote(); } }, reading ? 'Edit' : 'Read'),
@@ -347,21 +488,23 @@ function drawNote() {
 
   const pics = h('div.pics', { hidden: !n.files.length }, ...n.files.map((f) => {
     const src = '/api/files/' + f.id;
-    const x = edit && !reading && h('button', { type: 'button', 'aria-label': 'Remove ' + f.name, onclick: () => removeFile(f) }, 'Remove');
-    return /^image\/(png|jpeg|gif|webp|avif)$/.test(f.type) ? h('figure', {}, h('a', { href: src, target: '_blank', rel: 'noopener' }, h('img', { src, alt: f.name, loading: 'lazy' })), x) : h('div.doc', {}, h('a', { href: src, download: f.name }, f.name), x);
+    const x = edit && h('button.gone', { type: 'button', 'aria-label': 'Remove ' + f.name, onclick: () => removeFile(f) }, ic('bin'), 'Remove');
+    return /^image\/(png|jpeg|gif|webp|avif)$/.test(f.type) ? h('figure', {}, h('button.pic', { type: 'button', 'aria-label': `Open ${f.name}`, onclick: () => photoPanel(f, edit) }, h('img', { src, alt: f.name, loading: 'lazy' })), x) : h('div.doc', {}, h('a', { href: src, download: f.name }, f.name), x);
   }));
 
   const write = edit && !reading;
   const page = h('div', {},
     write ? growBox('title', 'title', 'Title', 'Title', n.title, (v) => { n.title = v.replace(/\n/g, ' '); changed(); }, (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#body').focus(); } }) : h('h1', {}, n.title || 'Untitled'),
     h('small.status', { role: 'status' }), pics,
-    write ? growBox(n.checks.length || n.files.length ? 'text' : 'text.tall', 'body', 'Note', 'Start typing. It saves as you go.', n.body, (v) => { n.body = v; changed(); }) : n.body.trim() ? render(n.body) : null,
-    h('div.checks', {}), h('div.tags', {}, ...n.tags.map((t) => h('button', { type: 'button', title: write ? 'Remove tag' : 'Find this tag', 'aria-label': `${write ? 'Remove' : 'Find'} tag ${t}`, onclick: () => { if (!write) return findTag(t); n.tags = n.tags.filter((x) => x !== t); changed(); drawNote(); } }, `#${t}${write ? ' ×' : ''}`))));
+    write ? growBox(n.checks.length || n.files.length ? 'text' : 'text.tall', 'body', 'Note', 'Start typing. It saves as you go.', n.body, (v) => { n.body = v; changed(); }, listEnter) : n.body.trim() ? render(n.body) : null,
+    h('div.checks', {}), h('div.tags', {}, ...n.tags.map((t) => h('button', { type: 'button', title: write ? 'Remove tag' : 'Find this tag', 'aria-label': `${write ? 'Remove' : 'Find'} tag ${t}`, onclick: () => { if (!write) return findTag(t); n.tags = n.tags.filter((x) => x !== t); changed(); drawNote(); } }, `#${t}${write ? ' ×' : ''}`)),
+      write && h('input', { type: 'text', id: 'tag', 'aria-label': 'Add a tag', placeholder: '+ Add tag', maxLength: 60, enterKeyHint: 'done', autocapitalize: 'none', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(e.target.value); } }, onblur: (e) => { if (e.target.value.trim()) addTag(e.target.value, true); } })));
 
   pane.replaceChildren(bar, h('p.flag', { hidden: true }), h('div.page', {}, page), ...(write ? [h('div.tools.row', {},
-    h('button.gray', { type: 'button', onclick: () => addCheck(n.checks.length) }, 'Checklist'),
-    S.files !== false && h('label.pick', {}, 'Photo or file', h('input.vh', { type: 'file', multiple: true, onchange: (e) => { addFiles([...e.target.files]); e.target.value = ''; } })),
-    h('input.bare', { type: 'text', id: 'tag', 'aria-label': 'Add a tag', placeholder: 'Add tag', maxLength: 60, enterKeyHint: 'done', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(e.target.value); } }, onblur: (e) => { if (e.target.value.trim()) addTag(e.target.value, true); } }))] : []));
+    h('button', { type: 'button', onclick: () => addCheck(n.checks.length) }, ic('check'), 'Checklist'),
+    S.files !== false && h('label.pick', {}, ic('photo'), 'Photo or file', h('input.vh', { type: 'file', multiple: true, onchange: (e) => { addFiles([...e.target.files]); e.target.value = ''; } })),
+    h('span.sep'),
+    ...[['bold', 'Bold', () => wrap('**')], ['head', 'Heading', () => startLines('## ')], ['list', 'Bulleted list', () => startLines('- ')], ['link', 'Link', addLink]].map(([i, label, act]) => h('button.fmt', { type: 'button', title: label, 'aria-label': label, onpointerdown: (e) => e.preventDefault(), onclick: act }, ic(i))))] : []));
   drawChecks(); showStatus();
 }
 function addTag(v, leaving) {
@@ -373,16 +516,72 @@ function addTag(v, leaving) {
 
 function drawChecks() {
   const n = cur, edit = canEdit(n.book), write = edit && !reading;
-  $('.checks').replaceChildren(...n.checks.map((c, i) => {
+  const drop = (gone, text) => { // take items out, with a way back
+    const before = n.checks;
+    n.checks = before.filter((c) => !gone.includes(c));
+    changed(); drawChecks();
+    toast(text, 'Undo', () => { if (cur !== n) return; n.checks = before; changed(); drawChecks(); });
+  };
+  const done = n.checks.filter((c) => c.done);
+  $('.checks').replaceChildren(...n.checks.map((c) => {
     const row = h('div.check' + (c.done ? '.done' : ''), {},
-      h('input', { type: 'checkbox', 'aria-label': c.t || 'List item', checked: c.done, disabled: !edit, onchange: (e) => { c.done = e.target.checked; row.classList.toggle('done', c.done); changed(); } }),
+      h('input', { type: 'checkbox', 'aria-label': c.t || 'List item', checked: c.done, disabled: !edit, onchange: (e) => { c.done = e.target.checked; changed(); drawChecks(); } }),
       write ? h('input', { type: 'text', 'aria-label': 'List item', placeholder: 'List item', value: c.t, maxLength: 1000, enterKeyHint: 'next', oninput: (e) => { c.t = e.target.value; changed(); },
         onkeydown: (e) => {
+          const i = n.checks.indexOf(c);
           if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addCheck(i + 1); }
           if (e.key === 'Backspace' && !c.t) { e.preventDefault(); n.checks.splice(i, 1); changed(); drawChecks(); focusCheck(Math.max(0, i - 1)); }
-        } }) : h('span', {}, c.t));
+        } }) : h('span', {}, c.t),
+      edit && h('button.x', { type: 'button', 'aria-label': `Remove ${c.t || 'this item'}`, onclick: () => (c.t.trim() ? drop([c], 'Item removed') : (n.checks.splice(n.checks.indexOf(c), 1), changed(), drawChecks())) }, ic('x')));
     return row;
-  }));
+  }), ...(edit && n.checks.length ? [h('div.under', {}, h('small', {}, `${done.length} of ${n.checks.length} done`), write && h('button', { type: 'button', onclick: () => addCheck(n.checks.length) }, 'Add item'), done.length > 0 && h('button', { type: 'button', onclick: () => drop(done, `${done.length} finished item${done.length === 1 ? '' : 's'} removed`) }, 'Clear finished'))] : []));
+}
+
+/* ---------- formatting ---------- */
+// Goes in the way typing does, so the browser's own undo still works.
+function put(el, from, to, text, selFrom, selTo) {
+  el.focus(); el.setSelectionRange(from, to);
+  if (!document.execCommand('insertText', false, text)) { el.setRangeText(text, from, to, 'end'); el.dispatchEvent(new Event('input')); }
+  el.setSelectionRange(selFrom, selTo);
+}
+function wrap(m) {
+  const el = $('#body'), { selectionStart: a, selectionEnd: b, value: v } = el, L = m.length;
+  if (v.slice(a - L, a) === m && v.slice(b, b + L) === m) return put(el, a - L, b + L, v.slice(a, b), a - L, b - L);
+  put(el, a, b, m + v.slice(a, b) + m, a + L, b + L);
+}
+function startLines(mark) {
+  const el = $('#body'), v = el.value, a = v.lastIndexOf('\n', el.selectionStart - 1) + 1;
+  let b = v.indexOf('\n', el.selectionEnd); if (b < 0) b = v.length;
+  const lines = v.slice(a, b).split('\n'), on = lines.every((l) => l.startsWith(mark));
+  const text = lines.map((l) => (on ? l.slice(mark.length) : mark + l.replace(/^(#{1,3}|[-*•])\s+/, ''))).join('\n');
+  const end = a + text.length;
+  // An empty line has nothing to insert over but the mark itself.
+  if (a === b && !text) return; put(el, a, b, text, lines.length > 1 ? a : end, end);
+}
+function addLink() {
+  const el = $('#body'), a = el.selectionStart, b = el.selectionEnd, text = el.value.slice(a, b);
+  const url = h('input', { id: 'linkurl', type: 'text', inputMode: 'url', autocapitalize: 'none', autocomplete: 'off', placeholder: 'https://' }), words = h('input', { id: 'linktext', value: text, autocomplete: 'off' });
+  const err = h('p.err', { role: 'alert' });
+  const d = panel('Add a link', '', h('form', { noValidate: true, onsubmit: (e) => {
+    e.preventDefault();
+    let u; try { u = new URL(/^https?:\/\//i.test(url.value.trim()) ? url.value.trim() : 'https://' + url.value.trim()); } catch { err.textContent = 'That doesn’t look like a web address.'; return; }
+    const href = u.href.replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29')), t = words.value.trim().replace(/[[\]]/g, ''), out = t ? `[${t}](${href})` : href;
+    d.close(); put(el, a, b, out, a + out.length, a + out.length);
+  } }, h('label.name', { htmlFor: 'linkurl' }, 'Web address'), url, h('label.name', { htmlFor: 'linktext' }, 'Words to show (optional)'), words, err, h('button.primary', {}, 'Add link')));
+  url.focus();
+}
+// Enter carries a bulleted list on; Enter on an empty bullet ends it.
+function listEnter(e) {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  const el = e.target, at = el.selectionStart; if (at !== el.selectionEnd) return;
+  const from = el.value.lastIndexOf('\n', at - 1) + 1, m = el.value.slice(from, at).match(/^(\s*[-*•]\s)(.*)$/);
+  if (!m) return;
+  e.preventDefault();
+  if (m[2].trim()) put(el, at, at, '\n' + m[1], at + 1 + m[1].length, at + 1 + m[1].length); else put(el, from, at, '\n', from + 1, from + 1);
+}
+function photoPanel(f, edit) {
+  const src = '/api/files/' + f.id;
+  const d = panel(f.name, '', h('img.big', { src, alt: f.name }), h('div.row', {}, h('a.gray.link', { href: src, target: '_blank', rel: 'noopener' }, 'Open full size'), edit && h('button.gray.danger', { type: 'button', onclick: () => { d.close(); removeFile(f); } }, 'Remove photo')));
 }
 const focusCheck = (i) => document.querySelectorAll('.check input[type=text]')[i]?.focus();
 function addCheck(i) { cur.checks.splice(i, 0, { t: '', done: false }); changed(); drawChecks(); focusCheck(i); }
@@ -403,11 +602,12 @@ async function addFiles(files) {
     } catch (e) { toast(e.offline ? 'You’re offline, so the file wasn’t added. Try again when you’re connected.' : e.message); }
   }
   if (cur === n) drawNote();
+  load().catch(() => {});
 }
 export const upload = (noteId, f) => api('POST', `notes/${noteId}/files`, f, { 'content-type': f.type || 'application/octet-stream', 'x-name': encodeURIComponent(f.name || 'file') });
 async function removeFile(f) {
   if (!confirm(`Remove ${f.name}? This can’t be undone.`)) return;
-  try { await api('DELETE', 'files/' + f.id); cur.files = cur.files.filter((x) => x.id !== f.id); drawNote(); } catch (e) { oops(e); }
+  try { await api('DELETE', 'files/' + f.id); cur.files = cur.files.filter((x) => x.id !== f.id); drawNote(); await load(); toast('Removed.'); } catch (e) { oops(e); }
 }
 
 /* ---------- reading view: headings, bold, lists, links ---------- */
@@ -467,12 +667,8 @@ function emailForm(label, extra, button, act, choices) {
     run(found[0]?.email || typed);
   } }, h('label.name', { htmlFor: 'invite' }, label), input, h('div.row', {}, extra, go), err, picks);
 }
-const inviteText = () => `I’ve set up a shared notebook for us. Open ${location.origin} and sign in with this email address.`;
-const inviteBox = (email) => h('div.box', {},
-  h('p', {}, h('b', {}, `${email} is on the list. `), 'Tuckaway doesn’t send email, so let them know yourself. Their address also has to be allowed in your Cloudflare Access policy.'),
-  h('button.tint', { type: 'button', onclick: async () => {
-    try { if (navigator.share) await navigator.share({ text: inviteText() }); else { await navigator.clipboard.writeText(inviteText()); toast('Copied. Paste it into a message.'); } } catch (e) { if (e.name !== 'AbortError') toast(inviteText()); }
-  } }, navigator.share ? 'Send them the link' : 'Copy an invite message'));
+export const inviteText = () => `I’ve set up a shared notebook for us. Open ${location.origin}, type this email address, and tap “Send login code”.`;
+const people = () => import('/people.js');
 
 function sharePanel(id, box) {
   const b = bookOf(id);
@@ -484,7 +680,7 @@ function sharePanel(id, box) {
     own && emailForm('Add someone', role, 'Add', async (email) => {
       const r = await api('PUT', `books/${id}/members`, { email, role: role.value });
       await load(); if (cur) drawNote();
-      sharePanel(id, r.added ? inviteBox(email) : null);
+      sharePanel(id, r.added ? (await people()).inviteBox(email, email, r.door) : null);
     }, (S.people || []).filter((p) => !b.members.some((x) => x.email === p.email))), box,
     h('div.lines', {}, h('b.cap', {}, 'Can open it now'), b.members.map((p, i) => person(p, i, p.started ? p.email : `${p.email} · hasn’t signed in yet`,
       own && p.role !== 'own' ? h('select.bare', { 'aria-label': `Access for ${p.name}`, onchange: async (e) => {
@@ -493,19 +689,31 @@ function sharePanel(id, box) {
       } }, h('option', { value: 'edit', selected: p.role === 'edit' }, 'Can edit'), h('option', { value: 'view', selected: p.role === 'view' }, 'Can view'), h('option', { value: 'remove' }, 'Remove'))
         : h('b', {}, { own: 'Owner', edit: 'Can edit', view: 'Can view' }[p.role])))),
     h('div.lines', {},
-      own && line('Rename notebook', () => namePanel(b)),
+      line(own ? 'Name, color and group' : 'Favorite and group', () => namePanel(b)),
       own ? line('Delete notebook', async () => { if (!confirm(`Delete ${b.name}? It has to be empty first.`)) return; try { await api('DELETE', 'books/' + id); $('dialog').close(); await load(); } catch (e) { oops(e); } }, '.danger')
         : line('Leave this notebook', async () => { if (!confirm(`Leave ${b.name}? You’ll need to be added again to come back.`)) return; try { await api('PUT', `books/${id}/members`, { email: S.me.email, role: null }); $('dialog').close(); if (cur?.book === id) closeNote(); await load(); } catch (e) { oops(e); } }, '.danger')));
 }
 function namePanel(b) {
-  const err = h('p.err', { role: 'alert' });
+  const own = !b || b.role === 'own', err = h('p.err', { role: 'alert' });
   const input = h('input', { id: 'bookname', value: b?.name || '', maxLength: 60, placeholder: 'Recipes, Trips, Clients…', autocomplete: 'off' });
-  const d = panel(b ? 'Rename notebook' : 'New notebook', b ? '' : 'It’s private until you share it.', h('form', { onsubmit: async (e) => {
+  const shelf = h('input', { id: 'shelf', value: b?.shelf || '', maxLength: 60, placeholder: 'Home, Work…', autocomplete: 'off', list: 'shelves' });
+  shelf.setAttribute('list', 'shelves');
+  const star = h('input', { type: 'checkbox', checked: !!b?.starred });
+  let color = b ? colorOf(b) : S.books.length % 10;
+  const swatches = h('div.swatches', { role: 'group', 'aria-label': 'Color' }), paint = () => swatches.replaceChildren(...Array.from({ length: 10 }, (_, i) => h('button.k' + i, { type: 'button', 'aria-label': `Color ${i + 1}`, 'aria-pressed': String(i === color), onclick: () => { color = i; paint(); } }, i === color && ic('tick'))));
+  paint();
+  const d = panel(b ? b.name : 'New notebook', b ? '' : 'It’s private until you share it.', h('form', { onsubmit: async (e) => {
     e.preventDefault();
     const id = b?.id || uid();
-    try { await api('PUT', 'books/' + id, { name: input.value }); d.close(); if (!b) book = id; await load(); if (cur) drawNote(); } catch (x) { err.textContent = x.message; }
-  } }, h('label.name', { htmlFor: 'bookname' }, 'Name'), h('div.row', {}, input, h('button.primary.fit', {}, b ? 'Rename' : 'Create')), err));
-  input.focus();
+    try {
+      if (own) await api('PUT', 'books/' + id, { name: input.value, color });
+      if (b || star.checked || shelf.value.trim()) await api('PUT', `books/${id}/mine`, { starred: star.checked, shelf: shelf.value });
+      d.close(); if (!b) { book = id; q = ''; tag = ''; } await load(); if (cur) drawNote();
+    } catch (x) { err.textContent = x.message; }
+  } }, own && [h('label.name', { htmlFor: 'bookname' }, 'Name'), input, swatches],
+  h('label.name', { htmlFor: 'shelf' }, 'Group (only you see this)'), shelf, h('datalist', { id: 'shelves' }, [...new Set(S.books.map((x) => x.shelf).filter(Boolean))].map((x) => h('option', { value: x }))),
+  h('label.tickline', {}, star, 'Keep in Favorites'), err, h('button.primary', {}, b ? 'Save' : 'Create')));
+  if (own) input.focus();
 }
 function notePanel() {
   const n = cur, edit = canEdit(n.book);
@@ -548,24 +756,13 @@ async function trashPanel() {
       h('button.danger', { type: 'button', 'aria-label': `Delete ${n.title || 'Untitled'} forever`, onclick: () => { if (confirm(`Delete “${n.title || 'Untitled'}” forever? This can’t be undone.`)) again(api('DELETE', `notes/${n.id}?forever`)); } }, 'Delete')))));
   } catch (e) { oops(e); }
 }
-async function peoplePanel(box) {
-  try {
-    const { people } = await api('GET', 'people');
-    panel('People', 'Everyone who can sign in to this Tuckaway. They only see notebooks shared with them.',
-      emailForm('Add someone', null, 'Add', async (email) => { await api('PUT', 'people', { email }); await load(); peoplePanel(inviteBox(email)); }), box instanceof Node && box,
-      h('div.lines', {}, people.map((p, i) => person(p, i, p.started ? p.email : `${p.email} · hasn’t signed in yet`, p.admin ? h('b', {}, 'Admin') : h('button.danger', { type: 'button', 'aria-label': `Remove ${p.name}`, onclick: async () => {
-        if (!confirm(`Remove ${p.name}? They lose access right away. Notebooks they shared pass to you; their private ones stay locked.`)) return;
-        try { await api('DELETE', 'people', { email: p.email }); await load(); peoplePanel(); } catch (e) { oops(e); }
-      } }, 'Remove')))));
-  } catch (e) { oops(e); }
-}
 function settingsPanel() {
   const name = h('input', { id: 'myname', value: S.me.name, maxLength: 60, autocomplete: 'name' });
   const tools = import('/transfer.js');
   panel('Settings', `Signed in as ${S.me.email}`,
     h('form', { onsubmit: async (e) => { e.preventDefault(); try { await api('PUT', 'me', { name: name.value }); await load(); toast('Name saved.'); } catch (x) { oops(x); } } }, h('label.name', { htmlFor: 'myname' }, 'Your name'), h('div.row', {}, name, h('button.tint.fit', {}, 'Save'))),
     h('div.lines', {},
-      S.me.admin && line('People', () => peoplePanel()),
+      S.me.admin && line('People', async () => (await people()).peoplePanel()),
       line('Trash', trashPanel),
       h('div', {}, h('span.grow', {}, h('b', {}, 'Bring in old notes'), h('small', {}, 'From an .enex export file')), h('label.pick', {}, 'Choose file', h('input.vh', { type: 'file', accept: '.enex', onchange: async (e) => { const f = e.target.files[0]; if (f) (await tools).importNotes(f); } }))),
       h('div', {}, h('span.grow', {}, h('b', {}, 'Export everything'), h('small', {}, 'A zip of plain text notes and files')), h('button.gray', { type: 'button', onclick: async (e) => { e.target.disabled = true; await (await tools).exportNotes(); e.target.disabled = false; } }, 'Export')),
@@ -585,7 +782,7 @@ function frame() {
       h('header.mast', {}, brand(), h('button', { type: 'button', onclick: settingsPanel }, 'Settings')),
       h('div.top', {}, h('div.row', {}, h('h1'), h('button.tint.share', { type: 'button', onclick: () => sharePanel(book) }, 'Share')),
         h('div.find', {}, glass, h('input.bare', { id: 'search', type: 'search', 'aria-label': 'Search every notebook', placeholder: 'Search every notebook', autocomplete: 'off', oninput: onFind }))),
-      h('div.chips'), h('div.items'), h('button.new.primary', { type: 'button', onclick: newNote }, 'New note')),
+      h('div.filters'), h('div.items'), h('div.bulk', { hidden: true }), h('button.new.primary', { type: 'button', onclick: newNote }, ic('plus'), 'New note')),
     h('main.note'));
   drawSide(); drawList(); drawNote();
 }
@@ -607,6 +804,7 @@ async function start() {
   addEventListener('offline', showStatus);
   document.addEventListener('visibilitychange', () => (document.hidden ? sendAll() : poll()));
   setInterval(poll, 15000);
+  addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !$('dialog[open]')) { e.preventDefault(); if (narrow.matches && cur) closeNote(); $('#search').focus(); $('#search').select(); } });
   sendAll();
   navigator.serviceWorker?.register('/sw.js').catch(() => {});
 }

@@ -1,6 +1,7 @@
 // Tuckaway server. One Worker, one D1 database, one R2 bucket, no dependencies.
 // Cloudflare Access proves who someone is. This file decides what they may open.
-import { SCHEMA } from './schema.js';
+import { SCHEMA, COLUMNS } from './schema.js';
+import { frontDoor } from './door.js';
 import { ASSETS, VERSION } from './assets.js';
 
 const DAY = 86400000;
@@ -26,7 +27,15 @@ const newId = () => crypto.randomUUID();
 
 let ready; // schema check, once per running copy
 async function prepare(env) {
-  ready ??= env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+  ready ??= (async () => {
+    await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+    const has = (t, c) => env.DB.prepare(`SELECT ${c} FROM ${t} LIMIT 0`).all().then(() => true, () => false);
+    for (const [t, c, type] of COLUMNS) {
+      if (await has(t, c)) continue;
+      // Two copies starting together may both try; the second one finds it done.
+      await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`).run().catch(async (e) => { if (!(await has(t, c))) throw e; });
+    }
+  })();
   try { await ready; } catch (e) { ready = undefined; throw e; }
 }
 
@@ -49,7 +58,7 @@ export default {
 
       await prepare(env);
       const me = await signIn(env, email, identity.name);
-      return await route(request, env, url, me);
+      return await route(request, env, url, me, frontDoor(env, ctx.access.aud, identity.account_id));
     } catch (e) {
       if (e instanceof Fail) return json({ error: e.message }, e.status);
       console.error(e);
@@ -90,16 +99,16 @@ async function signIn(env, email, name) {
   }
   return u;
 }
-const cleanName = (n) => String(n || '').trim().slice(0, 60);
+const cleanName = (n) => { const s = String(n || '').trim().slice(0, 60); return s.includes('@') ? '' : s; };
 const nameFrom = (email) => { const n = email.split('@')[0]; return n[0].toUpperCase() + n.slice(1); };
 function cleanEmail(v) {
   const e = String(v || '').trim().toLowerCase();
   if (!EMAIL.test(e) || e.length > 200) throw new Fail(400, 'Enter a full email address.');
   return e;
 }
-async function addPerson(env, email) {
+async function addPerson(env, email, name) {
   await env.DB.prepare('INSERT INTO users (email, name, admin, disabled, started, created) VALUES (?, ?, 0, 0, 0, ?) ON CONFLICT(email) DO UPDATE SET disabled = 0')
-    .bind(email, nameFrom(email), Date.now()).run();
+    .bind(email, cleanName(name) || nameFrom(email), Date.now()).run();
 }
 
 /* ---------- access checks: every note and file goes through these ---------- */
@@ -132,7 +141,7 @@ async function body(request) {
   return b;
 }
 
-async function route(request, env, url, me) {
+async function route(request, env, url, me, door) {
   const [, , kind, id, sub, subId] = url.pathname.split('/');
   const m = request.method;
   const db = env.DB;
@@ -140,7 +149,8 @@ async function route(request, env, url, me) {
 
   if (kind === 'state' && m === 'GET') return json(await state(env, me));
   if (kind === 'pulse' && m === 'GET') return json(await pulse(env, me, url));
-  if (kind === 'search' && m === 'GET') return json(await search(env, me, url.searchParams.get('q')));
+  if (kind === 'search' && m === 'GET') return json(await search(env, me, url.searchParams.get('q'), url.searchParams.get('book')));
+  if (kind === 'bulk' && m === 'POST') return json(await bulk(env, me, await body(request)));
   if (kind === 'trash' && m === 'GET') {
     const r = await db.prepare('SELECT n.id, n.title, n.book_id AS book, n.deleted, substr(n.body, 1, 160) AS snip FROM notes n JOIN members m ON m.book_id = n.book_id WHERE m.email = ? AND m.role != ? AND n.deleted > 0 ORDER BY n.deleted DESC LIMIT 200').bind(me.email, 'view').all();
     return json({ notes: r.results });
@@ -163,9 +173,30 @@ async function route(request, env, url, me) {
 
   if (kind === 'people') {
     if (!me.admin) throw new Fail(403, 'Only the admin can manage people.');
-    if (m === 'GET') return json({ people: (await db.prepare('SELECT email, name, admin, started FROM users WHERE disabled = 0 ORDER BY admin DESC, name').all()).results });
-    const email = cleanEmail((await body(request)).email);
-    if (m === 'PUT') { await addPerson(env, email); return json({ ok: true }); }
+    if (m === 'GET') {
+      const people = (await db.prepare('SELECT email, name, admin, started FROM users WHERE disabled = 0 ORDER BY admin DESC, name').all()).results;
+      const { emails, ...state } = await door.list();
+      return json({ people: people.map((p) => ({ ...p, locked: !!emails && !p.admin && !emails.includes(p.email) })), door: state });
+    }
+    if (m === 'POST') { // let everyone on Tuckaway's list sign in
+      const all = (await db.prepare('SELECT email FROM users WHERE disabled = 0').all()).results;
+      return json({ door: await door.add(...all.map((p) => p.email)) });
+    }
+    const b = await body(request);
+    const email = cleanEmail(b.email);
+    if (m === 'PUT') {
+      const share = (Array.isArray(b.books) ? b.books : []).slice(0, 30);
+      for (const x of share) {
+        if (!ID.test(String(x?.id)) || !['edit', 'view'].includes(x.role)) throw new Fail(400, 'Pick notebooks to share.');
+        await needRole(env, me, x.id, 'own');
+      }
+      await addPerson(env, email, b.name);
+      if (share.length && email !== me.email) {
+        await db.batch(share.flatMap((x) => [
+          db.prepare("INSERT INTO members (book_id, email, role) VALUES (?, ?, ?) ON CONFLICT(book_id, email) DO UPDATE SET role = excluded.role WHERE role != 'own'").bind(x.id, email, x.role), bump(db, x.id)]));
+      }
+      return json({ ok: true, door: await door.add(email) });
+    }
     if (m === 'DELETE') {
       if (email === me.email) throw new Fail(400, 'You can’t remove yourself.');
       // Their shared notebooks pass to the admin so nobody else loses them. Their private ones stay sealed.
@@ -176,21 +207,28 @@ async function route(request, env, url, me) {
         ...owned.map((b) => db.prepare("INSERT INTO members (book_id, email, role) VALUES (?, ?, 'own') ON CONFLICT(book_id, email) DO UPDATE SET role = 'own'").bind(b.id, me.email)),
         db.prepare('DELETE FROM members WHERE email = ? AND EXISTS (SELECT 1 FROM members o WHERE o.book_id = members.book_id AND o.email != members.email)').bind(email),
       ]);
-      return json({ ok: true });
+      return json({ ok: true, door: await door.remove(email, me.email) });
     }
   }
 
   if (kind === 'books') {
-    if (m === 'PUT' && sub === 'members') return json(await setMember(env, me, id, await body(request)));
+    if (m === 'PUT' && sub === 'members') return json(await setMember(env, me, id, await body(request), door));
+    if (m === 'PUT' && sub === 'mine') { // how this person keeps the notebook: nobody else sees it
+      await needRole(env, me, id, 'view');
+      const b = await body(request);
+      await db.batch([db.prepare('UPDATE members SET starred = ?, shelf = ? WHERE book_id = ? AND email = ?').bind(b.starred ? 1 : 0, cleanName(b.shelf), id, me.email), bump(db, id)]);
+      return json({ ok: true });
+    }
     if (m === 'PUT' && !sub) {
-      const name = cleanName((await body(request)).name);
+      const b = await body(request);
+      const name = cleanName(b.name), color = Number.isInteger(b.color) && b.color >= 0 && b.color < 10 ? b.color : null;
       if (!name) throw new Fail(400, 'Give the notebook a name.');
       if (await db.prepare('SELECT 1 FROM books WHERE id = ?').bind(id).first()) {
         await needRole(env, me, id, 'own');
-        await db.prepare('UPDATE books SET name = ?, rev = rev + 1 WHERE id = ?').bind(name, id).run();
+        await db.prepare('UPDATE books SET name = ?, color = coalesce(?, color), rev = rev + 1 WHERE id = ?').bind(name, color, id).run();
       } else {
         await db.batch([
-          db.prepare('INSERT INTO books (id, name, rev, created) VALUES (?, ?, 1, ?)').bind(id, name, Date.now()),
+          db.prepare('INSERT INTO books (id, name, rev, created, color) VALUES (?, ?, 1, ?, ?)').bind(id, name, Date.now(), color),
           db.prepare("INSERT INTO members (book_id, email, role) VALUES (?, ?, 'own')").bind(id, me.email),
         ]);
       }
@@ -259,9 +297,9 @@ const bump = (db, book) => db.prepare('UPDATE books SET rev = rev + 1 WHERE id =
 
 async function state(env, me) {
   const [books, members, notes, people] = await env.DB.batch([
-    env.DB.prepare('SELECT b.id, b.name, m.role, b.rev FROM members m JOIN books b ON b.id = m.book_id WHERE m.email = ? ORDER BY b.created').bind(me.email),
+    env.DB.prepare('SELECT b.id, b.name, b.color, m.role, m.starred, m.shelf, b.rev FROM members m JOIN books b ON b.id = m.book_id WHERE m.email = ? ORDER BY b.created').bind(me.email),
     env.DB.prepare("SELECT o.book_id AS book, o.email, o.role, u.name, u.started FROM members m JOIN members o ON o.book_id = m.book_id JOIN users u ON u.email = o.email WHERE m.email = ? ORDER BY o.role = 'own' DESC, u.name").bind(me.email),
-    env.DB.prepare('SELECT n.id, n.book_id AS book, n.title, substr(n.body, 1, 200) AS snip, substr(n.checks, 1, 2000) AS checks, n.tags, n.pinned, n.rev, n.updated, coalesce(u.name, n.updated_by) AS name FROM members m JOIN notes n ON n.book_id = m.book_id LEFT JOIN users u ON u.email = n.updated_by WHERE m.email = ? AND n.deleted = 0 ORDER BY n.pinned DESC, n.updated DESC').bind(me.email),
+    env.DB.prepare(`SELECT n.id, n.book_id AS book, n.title, substr(n.body, 1, 160) AS snip, substr(n.checks, 1, 2000) AS checks, n.tags, n.pinned, n.rev, n.created, n.updated, coalesce(u.name, n.updated_by) AS name, (SELECT f.id FROM files f WHERE f.note_id = n.id AND f.type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif') ORDER BY f.at LIMIT 1) AS pic FROM members m JOIN notes n ON n.book_id = m.book_id LEFT JOIN users u ON u.email = n.updated_by WHERE m.email = ? AND n.deleted = 0 ORDER BY n.pinned DESC, n.updated DESC`).bind(me.email),
     // Names to pick from when sharing. Everyone here was let in by the admin.
     env.DB.prepare('SELECT email, name FROM users WHERE disabled = 0 ORDER BY name COLLATE NOCASE'),
   ]);
@@ -289,15 +327,15 @@ async function pulse(env, me, url) {
   return { stamp: stampOf(books.results), editing, version: VERSION };
 }
 
-async function search(env, me, q) {
+async function search(env, me, q, book) {
   const words = String(q || '').slice(0, 200).match(/[\p{L}\p{N}]+/gu);
   if (!words) return { notes: [] };
-  const r = await env.DB.prepare("SELECT n.id, n.book_id AS book, n.title, n.tags, n.pinned, n.rev, n.updated, coalesce(u.name, n.updated_by) AS name, snippet(notes_fts, -1, char(2), char(3), '…', 18) AS snip FROM notes_fts JOIN notes n ON n.n = notes_fts.rowid JOIN members m ON m.book_id = n.book_id AND m.email = ? LEFT JOIN users u ON u.email = n.updated_by WHERE notes_fts MATCH ? AND n.deleted = 0 ORDER BY bm25(notes_fts, 8, 1, 4) LIMIT 100")
-    .bind(me.email, words.slice(0, 12).map((w) => `"${w}"*`).join(' ')).all();
+  const r = await env.DB.prepare("SELECT n.id, n.book_id AS book, n.title, n.tags, n.pinned, n.rev, n.updated, coalesce(u.name, n.updated_by) AS name, snippet(notes_fts, -1, char(2), char(3), '…', 18) AS snip FROM notes_fts JOIN notes n ON n.n = notes_fts.rowid JOIN members m ON m.book_id = n.book_id AND m.email = ? LEFT JOIN users u ON u.email = n.updated_by WHERE notes_fts MATCH ? AND n.deleted = 0 AND (? = '' OR n.book_id = ?) ORDER BY bm25(notes_fts, 8, 1, 4) LIMIT 100")
+    .bind(me.email, words.slice(0, 12).map((w) => `"${w}"*`).join(' '), book || '', book || '').all();
   return { notes: r.results.map((n) => ({ ...n, tags: parse(n.tags) })) };
 }
 
-async function setMember(env, me, book, b) {
+async function setMember(env, me, book, b, door) {
   const email = cleanEmail(b.email);
   const role = b.role;
   if (role !== null && role !== 'edit' && role !== 'view') throw new Fail(400, 'Pick “Can edit” or “Can view”.');
@@ -320,7 +358,7 @@ async function setMember(env, me, book, b) {
     env.DB.prepare('INSERT INTO members (book_id, email, role) VALUES (?, ?, ?) ON CONFLICT(book_id, email) DO UPDATE SET role = excluded.role').bind(book, email, role),
     bump(env.DB, book),
   ]);
-  return { ok: true, added: !known };
+  return { ok: true, added: !known, door: known ? null : await door.add(email) };
 }
 
 /* ---------- notes ---------- */
@@ -347,10 +385,13 @@ function cleanNote(b) {
 }
 
 // Rebuild the search entry from whatever the note says now.
-const index = (db, id) => [
-  db.prepare('DELETE FROM notes_fts WHERE rowid = (SELECT n FROM notes WHERE id = ?)').bind(id),
-  db.prepare("INSERT INTO notes_fts (rowid, title, body, extra) SELECT n, title, body, (SELECT coalesce(group_concat(json_extract(value, '$.t'), ', '), '') FROM json_each(checks)) || ' ' || (SELECT coalesce(group_concat(value, ' '), '') FROM json_each(tags)) || ' ' || (SELECT coalesce(group_concat(name, ' '), '') FROM files WHERE note_id = notes.id) FROM notes WHERE id = ?").bind(id),
-];
+const index = (db, id) => {
+  const ids = [id].flat(), list = ids.map(() => '?').join();
+  return [
+  db.prepare(`DELETE FROM notes_fts WHERE rowid IN (SELECT n FROM notes WHERE id IN (${list}))`).bind(...ids),
+  db.prepare("INSERT INTO notes_fts (rowid, title, body, extra) SELECT n, title, body, (SELECT coalesce(group_concat(json_extract(value, '$.t'), ', '), '') FROM json_each(checks)) || ' ' || (SELECT coalesce(group_concat(value, ' '), '') FROM json_each(tags)) || ' ' || (SELECT coalesce(group_concat(name, ' '), '') FROM files WHERE note_id = notes.id) FROM notes WHERE id IN (" + list + ')').bind(...ids),
+  ];
+};
 
 async function saveNote(env, me, id, b) {
   const db = env.DB;
@@ -372,7 +413,8 @@ async function saveNote(env, me, id, b) {
       return { rev: 1, updated: when(b.updated), clash: null };
     }
     const note = await getNote(env, me, id, 'edit');
-    const book = ID.test(String(b.book)) ? b.book : note.book_id;
+    // Only an explicit move changes the notebook, so an older copy can't drag the note back.
+    const book = b.move && ID.test(String(b.book)) ? b.book : note.book_id;
     if (book !== note.book_id) await needRole(env, me, book, 'edit');
     const words = ['title', 'body', 'checks', 'tags'].some((k) => next[k] !== note[k]);
     if (!words && next.pinned === note.pinned && book === note.book_id) return { rev: note.rev, updated: note.updated, clash: null };
@@ -400,6 +442,27 @@ async function saveNote(env, me, id, b) {
   throw new Fail(503, 'The note is busy. It will save again in a moment.');
 }
 
+// The same change to many notes at once. Notes this person can't edit are quietly left alone.
+async function bulk(env, me, b) {
+  const db = env.DB;
+  const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter((x) => ID.test(x));
+  if (!ids.length || ids.length > 90) throw new Fail(400, 'Pick between 1 and 90 notes.');
+  const list = ids.map(() => '?').join();
+  const mine = "book_id IN (SELECT book_id FROM members WHERE email = ? AND role != 'view')";
+  const set = (sql, args, more = 'deleted = 0', moreArgs = []) => db.prepare(`UPDATE notes SET ${sql} WHERE id IN (${list}) AND ${mine} AND ${more}`).bind(...args, ...ids, me.email, ...moreArgs);
+  const steps = [db.prepare(`UPDATE books SET rev = rev + 1 WHERE id IN (SELECT book_id FROM notes WHERE id IN (${list}) AND ${mine})`).bind(...ids, me.email)];
+  if (b.op === 'move') { await needRole(env, me, String(b.book), 'edit'); steps.push(set('book_id = ?', [b.book]), bump(db, b.book)); }
+  else if (b.op === 'trash') steps.push(set('deleted = ?', [Date.now()]));
+  else if (b.op === 'restore') steps.push(set('deleted = 0', [], 'deleted > 0'));
+  else if (b.op === 'pin' || b.op === 'unpin') steps.push(set('pinned = ?', [b.op === 'pin' ? 1 : 0]));
+  else if (b.op === 'tag') {
+    const tag = JSON.parse(cleanNote({ tags: [b.tag] }).tags)[0];
+    if (!tag) throw new Fail(400, 'Type a tag.');
+    steps.push(set("tags = json_insert(tags, '$[#]', ?), rev = rev + 1", [tag], 'deleted = 0 AND NOT EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?)', [tag]), ...index(db, ids));
+  } else throw new Fail(400, 'Not something Tuckaway can do.');
+  return { changed: (await db.batch(steps))[1].meta.changes };
+}
+
 async function addFile(request, env, me, noteId) {
   if (!env.FILES) throw new Fail(400, 'File storage isn’t set up.');
   const n = await getNote(env, me, noteId, 'edit');
@@ -419,14 +482,15 @@ async function addFile(request, env, me, noteId) {
   return f;
 }
 
-async function purge(env, ids) {
-  for (const id of ids) {
-    const files = await env.DB.prepare('SELECT id FROM files WHERE note_id = ?').bind(id).all();
-    if (files.results.length) await env.FILES?.delete(files.results.map((f) => f.id));
+async function purge(env, all) {
+  for (let i = 0; i < all.length; i += 90) {
+    const ids = all.slice(i, i + 90), list = ids.map(() => '?').join();
+    const files = (await env.DB.prepare(`SELECT id FROM files WHERE note_id IN (${list})`).bind(...ids).all()).results.map((f) => f.id);
+    for (let k = 0; k < files.length; k += 1000) await env.FILES?.delete(files.slice(k, k + 1000));
     await env.DB.batch([
-      env.DB.prepare('DELETE FROM notes_fts WHERE rowid = (SELECT n FROM notes WHERE id = ?)').bind(id),
-      ...['files', 'versions', 'presence'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE note_id = ?`).bind(id)),
-      env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id),
+      env.DB.prepare(`DELETE FROM notes_fts WHERE rowid IN (SELECT n FROM notes WHERE id IN (${list}))`).bind(...ids),
+      ...['files', 'versions', 'presence'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE note_id IN (${list})`).bind(...ids)),
+      env.DB.prepare(`DELETE FROM notes WHERE id IN (${list})`).bind(...ids),
     ]);
   }
 }
