@@ -195,6 +195,8 @@ function showStatus() {
   }
 }
 
+const brand = () => h('div.brand', {}, h('img', { src: '/icon.svg', alt: '', width: 36, height: 36 }), h('span', {}, 'Tuckaway', h('small', {}, 'Your shared notebook')));
+
 /* ---------- the notebook list ---------- */
 const pickBook = (id) => { book = id; q = ''; results = null; drawSide(); drawList(true); };
 function bookButtons(counts) {
@@ -202,7 +204,7 @@ function bookButtons(counts) {
   return [b('all', 'All notes', S.notes.length), ...S.books.map((x) => b(x.id, x.name, S.notes.filter((n) => n.book === x.id).length))];
 }
 function drawSide() {
-  $('.side').replaceChildren(h('div.brand', {}, 'Tuckaway'), ...bookButtons(true),
+  $('.side').replaceChildren(brand(), ...bookButtons(true),
     h('button.add', { type: 'button', onclick: () => namePanel() }, h('span', {}, 'New notebook')),
     h('div.grow'), h('button.add', { type: 'button', onclick: settingsPanel }, h('span', {}, 'Settings')));
   const c = $('.chips'), at = c.scrollLeft;
@@ -237,7 +239,7 @@ function drawList(top) {
       h('b', {}, marked(n.title || 'Untitled', q ? words : [])),
       n.snip && h('span.snip', {}, q ? fromServer(n.snip) : plain(n.snip)),
       h('small', {}, `${bookOf(n.book)?.name || ''} · ${n.name}, ${ago(n.updated)}`))),
-    ...(list.length ? [] : [h('p.empty', {}, q ? (results ? 'Nothing matches that. Try a shorter word.' : 'Looking…') : S.notes.length ? 'No notes here yet.' : 'Nothing tucked away yet. Write your first note, or bring your old ones in from Settings.')]));
+    ...(list.length ? [] : [h('p.empty', {}, q ? (results ? 'Nothing matches that. Try a shorter word.' : 'Looking…') : S.notes.length ? 'No notes here yet.' : 'Welcome to Tuckaway, a notebook you can share with your family or team. Write your first note, or bring your old ones in from Settings.')]));
   box.scrollTop = top ? 0 : at;
 }
 let findTimer, findTurn = 0;
@@ -552,7 +554,8 @@ function frame() {
   app.className = 'on';
   app.replaceChildren(h('nav.side', { 'aria-label': 'Notebooks' }),
     h('section.list', { 'aria-label': 'Notes' },
-      h('div.top', {}, h('div.row', {}, h('h1'), h('div.row', {}, h('button.tint.share', { type: 'button', onclick: () => sharePanel(book) }, 'Share'), h('button.menu.gray', { type: 'button', onclick: settingsPanel }, 'Settings'))),
+      h('header.mast', {}, brand(), h('button', { type: 'button', onclick: settingsPanel }, 'Settings')),
+      h('div.top', {}, h('div.row', {}, h('h1'), h('button.tint.share', { type: 'button', onclick: () => sharePanel(book) }, 'Share')),
         h('div.find', {}, glass, h('input.bare', { id: 'search', type: 'search', 'aria-label': 'Search every notebook', placeholder: 'Search every notebook', autocomplete: 'off', oninput: onFind }))),
       h('div.chips'), h('div.items'), h('button.new.primary', { type: 'button', onclick: newNote }, 'New note')),
     h('main.note'));
